@@ -24,6 +24,7 @@ import {
 import { FURNITURE_BY_ID } from '../data/furnitureCatalog';
 import { ELEVATORS, FLOOR_ORDER, FloorId, LOFT_ROOMS } from '../data/promenadeSpec';
 import { getRoomShell } from '../data/roomShells';
+import * as loftlife from '../net/loftlife';
 
 const CHANNEL_NAME = 'friendr_local_world_v1';
 const SHARED_WORLD_KEY = 'friendr_shared_world_v1';
@@ -363,6 +364,91 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     [],
   );
 
+  // The avatar the server already stores. Profile saves merge into it so a
+  // colour change never trips the paid-makeover guard.
+  const serverAvatarRef = useRef<loftlife.ServerAvatar | null>(null);
+
+  /**
+   * Sign the app in from a LoftLife session: the account, its profile, wallet
+   * and suite replace the local starter record.
+   */
+  const applyServerSession = useCallback((session: loftlife.MeResponse, isGuest = false) => {
+    const user = session.user;
+    const accountId = String(user?.id ?? session.profile?.handle ?? 'account');
+    const nextAuth: ActiveSessionAuth = {
+      accountId,
+      isGuest,
+      email: '',
+      emailVerified: true,
+      authenticated: true,
+    };
+    try {
+      sessionStorage.setItem(ACTIVE_AUTH_KEY, JSON.stringify(nextAuth));
+    } catch {
+      // Ignore
+    }
+    const base = loadClientProfile(
+      accountId,
+      session.profile?.displayName,
+      session.profile?.handle,
+      isGuest,
+    );
+    base.loadout = loftlife.loadoutFromProfile(session.profile, base.loadout);
+    base.bio = session.profile?.bio || base.bio;
+    base.progression = {
+      ...base.progression,
+      ...loftlife.progressionFromSession(session, base.progression),
+    };
+    base.assignedLoftId = loftlife.loftIdFromSuite(session.suite) ?? base.assignedLoftId;
+    serverAvatarRef.current = session.profile?.avatar ?? null;
+    // Write before the session switch: the reload effect reads this record.
+    try {
+      localStorage.setItem(`${CLIENT_PROFILE_KEY_PREFIX}${accountId}`, JSON.stringify(base));
+    } catch {
+      // Ignore storage error
+    }
+    setAuthSession(nextAuth);
+    setProfile(base);
+  }, []);
+
+  /** Push the free profile fields to the account. */
+  const syncProfileToServer = useCallback((next: ClientProfileSnapshot) => {
+    if (!authSession?.authenticated || authSession.isGuest) return;
+    if (!loftlife.readToken()) return;
+    void loftlife
+      .saveProfile({
+        displayName: next.loadout.displayName,
+        bio: next.bio,
+        avatar: loftlife.avatarFromLoadout(
+          next.loadout as unknown as Record<string, unknown>,
+          serverAvatarRef.current,
+        ),
+      })
+      .then((saved) => {
+        serverAvatarRef.current = saved.avatar ?? serverAvatarRef.current;
+      })
+      .catch(() => {
+        // A failed sync keeps the local copy; the next edit retries.
+      });
+  }, [authSession?.authenticated, authSession?.isGuest]);
+
+  // A stored token signs the app back in on load.
+  useEffect(() => {
+    if (!loftlife.readToken()) return;
+    let cancelled = false;
+    loftlife
+      .me()
+      .then((session) => {
+        if (!cancelled) applyServerSession(session);
+      })
+      .catch(() => {
+        if (!cancelled) loftlife.clearToken();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyServerSession]);
+
   const updateSharedWorld = useCallback(
     (updater: (prev: SharedWorldSnapshot) => SharedWorldSnapshot) => {
       setSharedWorld((prev) => {
@@ -404,125 +490,85 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
   );
 
   const signInAccount = useCallback(
-    (identifier: string, password: string): { ok: boolean; error?: string } => {
-      const clean = identifier.trim().toLowerCase();
-      const latestAccounts = loadAccounts();
-      const match = latestAccounts.find(
-        (a) =>
-          a.email.toLowerCase() === clean ||
-          a.username.toLowerCase() === clean ||
-          a.handle.toLowerCase() === clean,
-      );
-      if (!match) {
-        return { ok: false, error: 'No account found with that email or username.' };
-      }
-      if (match.passwordHash !== password) {
-        return { ok: false, error: 'Incorrect password. Please try again.' };
-      }
-      const nextAuth: ActiveSessionAuth = {
-        accountId: match.id,
-        isGuest: false,
-        email: match.email,
-        emailVerified: match.emailVerified,
-        authenticated: true,
-      };
+    async (identifier: string, password: string): Promise<{ ok: boolean; error?: string }> => {
       try {
-        sessionStorage.setItem(ACTIVE_AUTH_KEY, JSON.stringify(nextAuth));
-      } catch {
-        // Ignore
+        const signed = await loftlife.login(identifier.trim(), password);
+        loftlife.saveToken(signed.token);
+        const session = await loftlife.me();
+        applyServerSession(session);
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Authentication failed.',
+        };
       }
-      setAuthSession(nextAuth);
-      const loaded = loadClientProfile(match.id, match.username, match.handle, false);
-      loaded.loadout.displayName = match.username;
-      loaded.loadout.handle = match.handle;
-      setProfile(loaded);
-      return { ok: true };
     },
-    [],
+    [applyServerSession],
   );
 
   const createNewAccount = useCallback(
-    (params: {
+    async (params: {
       username: string;
       email: string;
       password: string;
       dob: string;
       starterLoadout?: Partial<AvatarLoadout>;
-    }): { ok: boolean; error?: string; accountId?: string } => {
+    }): Promise<{ ok: boolean; error?: string; accountId?: string }> => {
       const cleanUser = params.username.trim();
       const cleanHandle = cleanUser.toLowerCase().replace(/[^a-z0-9_]/g, '_');
       const cleanEmail = params.email.trim().toLowerCase();
-      const latestAccounts = loadAccounts();
-
-      if (
-        latestAccounts.some(
-          (a) => a.handle.toLowerCase() === cleanHandle || a.email.toLowerCase() === cleanEmail,
-        )
-      ) {
-        return { ok: false, error: 'Username or email is already registered.' };
-      }
-
-      const accId = `usr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-      const record: AuthAccountRecord = {
-        id: accId,
-        username: cleanUser,
-        handle: cleanHandle,
-        email: cleanEmail,
-        passwordHash: params.password,
-        dob: params.dob,
-        isGuest: false,
-        emailVerified: true,
-        bio: 'Living at The Promenade.',
-        createdAt: Date.now(),
-      };
-      const updated = [...latestAccounts, record];
-      saveAccounts(updated);
-      setAccounts(updated);
-
-      const nextAuth: ActiveSessionAuth = {
-        accountId: accId,
-        isGuest: false,
-        email: cleanEmail,
-        emailVerified: true,
-        authenticated: true,
-      };
       try {
-        sessionStorage.setItem(ACTIVE_AUTH_KEY, JSON.stringify(nextAuth));
-      } catch {
-        // Ignore
-      }
-      setAuthSession(nextAuth);
-
-      const initProfile = createInitialClientProfile(accId, cleanUser, cleanHandle, false);
-      if (params.starterLoadout) {
-        initProfile.loadout = {
-          ...initProfile.loadout,
-          ...params.starterLoadout,
-          displayName: cleanUser,
+        const created = await loftlife.register({
           handle: cleanHandle,
+          email: cleanEmail,
+          password: params.password,
+          displayName: cleanUser,
+        });
+        loftlife.saveToken(created.token);
+        const session = await loftlife.me();
+        applyServerSession(session);
+        if (params.starterLoadout) {
+          setProfile((prev) => ({
+            ...prev,
+            loadout: { ...prev.loadout, ...params.starterLoadout },
+          }));
+        }
+        setProfile((prev) => ({
+          ...prev,
+          notifications: [
+            {
+              id: `notif_welcome_${Date.now()}`,
+              category: 'account',
+              title: 'Account created',
+              body: `Welcome to Friendr, ${cleanUser}. Your Level 3+ residential loft awaits.`,
+              read: false,
+              timestamp: Date.now(),
+            },
+            ...prev.notifications,
+          ],
+        }));
+        return { ok: true, accountId: created.user?.id };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not create account.',
         };
       }
-      initProfile.notifications.unshift({
-        id: `notif_welcome_${Date.now()}`,
-        category: 'account',
-        title: 'Account & Email Verified',
-        body: `Welcome to Friendr, ${cleanUser}. Your Level 3+ residential loft awaits.`,
-        read: false,
-        timestamp: Date.now(),
-      });
-      setProfile(initProfile);
-      try {
-        localStorage.setItem(`${CLIENT_PROFILE_KEY_PREFIX}${accId}`, JSON.stringify(initProfile));
-      } catch {
-        // Ignore
-      }
-      return { ok: true, accountId: accId };
     },
-    [],
+    [applyServerSession],
   );
 
   const enterAsGuest = useCallback(
-    (displayName: string, starterLoadout?: Partial<AvatarLoadout>) => {
+    async (displayName: string, starterLoadout?: Partial<AvatarLoadout>): Promise<void> => {
+      // A guest stay is a real 12-hour record in the LoftLife database, with its
+      // own first-available loft. Guest tokens only work on the guest routes, so
+      // the token is not kept: a guest session ends with this browser tab.
+      try {
+        await loftlife.guestSession(displayName.trim() || 'Guest Resident');
+      } catch {
+        // An unreachable server must not block a guest from looking around.
+      }
       const guestId = `guest_${tabId.replace('tab_', '')}`;
       const cleanName = displayName.trim() || `Guest ${guestId.slice(-3).toUpperCase()}`;
       const cleanHandle = `guest_${guestId.slice(-4).toLowerCase()}`;
@@ -555,6 +601,8 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
 
   const signOut = useCallback(() => {
     channelRef.current?.postMessage({ type: 'peer_bye', id: sessionId });
+    void loftlife.logout();
+    loftlife.clearToken();
     try {
       sessionStorage.removeItem(ACTIVE_AUTH_KEY);
     } catch {
@@ -1098,18 +1146,26 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
 
   const updateLoadout = useCallback(
     (patch: Partial<AvatarLoadout>) => {
-      setProfile((prev) => ({
-        ...prev,
-        loadout: { ...prev.loadout, ...patch },
-      }));
+      setProfile((prev) => {
+        const next = { ...prev, loadout: { ...prev.loadout, ...patch } };
+        syncProfileToServer(next);
+        return next;
+      });
       unlockAchievement('wardrobe-refresh');
     },
-    [unlockAchievement],
+    [unlockAchievement, syncProfileToServer],
   );
 
-  const updateBio = useCallback((bio: string) => {
-    setProfile((prev) => ({ ...prev, bio }));
-  }, []);
+  const updateBio = useCallback(
+    (bio: string) => {
+      setProfile((prev) => {
+        const next = { ...prev, bio };
+        syncProfileToServer(next);
+        return next;
+      });
+    },
+    [syncProfileToServer],
+  );
 
   const updateSettings = useCallback((updater: (prev: AppSettingsState) => AppSettingsState) => {
     setProfile((prev) => ({ ...prev, settings: updater(prev.settings) }));

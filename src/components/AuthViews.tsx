@@ -64,14 +64,17 @@ interface AuthViewsProps {
   onNavigate: (next: AppScreen) => void;
   onOpenSettings: () => void;
   checkUsernameAvailable: (username: string) => boolean;
-  onSignIn: (identifier: string, password: string) => { ok: boolean; error?: string };
+  onSignIn: (identifier: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   onCreateAccount: (params: {
     username: string;
     email: string;
     password: string;
     dob: string;
-  }) => { ok: boolean; error?: string };
-  onEnterAsGuest: (displayName: string, starterLoadout?: Partial<AvatarLoadout>) => void;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onEnterAsGuest: (
+    displayName: string,
+    starterLoadout?: Partial<AvatarLoadout>,
+  ) => void | Promise<void>;
 }
 
 export const AuthViews: React.FC<AuthViewsProps> = ({
@@ -126,7 +129,7 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
     return age < 13;
   };
 
-  const handleSignInSubmit = (e: React.FormEvent) => {
+  const handleSignInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!siIdentifier.trim() || !siPassword) {
       setSiState('error');
@@ -135,20 +138,18 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
     }
     setSiState('loading');
     setSiMessage('');
-    window.setTimeout(() => {
-      const res = onSignIn(siIdentifier, siPassword);
-      if (!res.ok) {
-        setSiState('error');
-        setSiMessage(res.error || 'Authentication failed.');
-      } else {
-        setSiState('success');
-        setSiMessage('Account verified. Opening Friendr Dashboard...');
-        window.setTimeout(() => onNavigate('dashboard'), 450);
-      }
-    }, 320);
+    const res = await onSignIn(siIdentifier, siPassword);
+    if (!res.ok) {
+      setSiState('error');
+      setSiMessage(res.error || 'Authentication failed.');
+    } else {
+      setSiState('success');
+      setSiMessage('Account verified. Opening Friendr Dashboard...');
+      window.setTimeout(() => onNavigate('dashboard'), 450);
+    }
   };
 
-  const handleSignUpSubmit = (e: React.FormEvent) => {
+  const handleSignUpSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSuError('');
     if (!usernameValid || !usernameFree) {
@@ -183,24 +184,22 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
     }
 
     setSuState('verifying');
-    window.setTimeout(() => {
-      const res = onCreateAccount({
-        username: suUsername,
-        email: suEmail,
-        password: suPassword,
-        dob: suDob,
-      });
-      if (!res.ok) {
-        setSuState('error');
-        setSuError(res.error || 'Could not create account.');
-        return;
-      }
-      setSuState('verified');
-      window.setTimeout(() => onNavigate('character-create'), 650);
-    }, 450);
+    const res = await onCreateAccount({
+      username: suUsername,
+      email: suEmail,
+      password: suPassword,
+      dob: suDob,
+    });
+    if (!res.ok) {
+      setSuState('error');
+      setSuError(res.error || 'Could not create account.');
+      return;
+    }
+    setSuState('verified');
+    window.setTimeout(() => onNavigate('character-create'), 650);
   };
 
-  const handleGuestSubmit = (e: React.FormEvent) => {
+  const handleGuestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!guestOver13) {
       setGuestError('Guest access requires confirming you meet the minimum age (13+).');
@@ -208,7 +207,7 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
     }
     setGuestError('');
     const look = STARTER_GUEST_LOOKS.find((l) => l.id === guestLookId);
-    onEnterAsGuest(guestName || 'Guest Resident', look?.loadout);
+    await onEnterAsGuest(guestName || 'Guest Resident', look?.loadout);
     onNavigate('character-create');
   };
 
