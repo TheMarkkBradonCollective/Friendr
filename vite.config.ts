@@ -34,6 +34,14 @@ export default defineConfig(() => {
       },
     },
     server: {
+      // The LoftLife API is a separate process. In development, `/api` goes to
+      // it, so the app talks to the real accounts, wallets and suites.
+      proxy: {
+        '/api': {
+          target: process.env.LOFTLIFE_API_ORIGIN || 'http://127.0.0.1:8787',
+          changeOrigin: true,
+        },
+      },
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
