@@ -2,29 +2,73 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { RoomPortal, RoomShellSpec } from '../data/roomShells';
-import { createPromenadeMaterials } from '../three/materials';
 import {
-  BuiltRoomShell,
-  ExplorerAvatarRig,
-  buildIsoRoomShell,
-  createExplorerAvatar,
-} from '../three/roomShellBuilder';
+  AvatarLoadout,
+  CameraViewMode,
+  IsoZoomPreset,
+  PeerAvatarState,
+  PlacedFurnitureItem,
+  VoiceRangeMode,
+} from '../data/friendrTypes';
+import { RoomPortal, RoomShellSpec } from '../data/roomShells';
+import {
+  FashionDollRig,
+  createFashionDollAvatar,
+  updateFashionDollVoiceVisual,
+} from '../three/fashionDollBuilder';
+import {
+  BuiltFurnitureMesh,
+  buildFurnitureGroup,
+  buildPlacedFurnitureSet,
+} from '../three/furnitureBuilder';
+import { createPromenadeMaterials } from '../three/materials';
+import { BuiltRoomShell, buildIsoRoomShell } from '../three/roomShellBuilder';
 
 interface IsoRoomViewportProps {
   roomSpec: RoomShellSpec;
   isLoftClaimed: boolean;
+  loadout: AvatarLoadout;
+  peersInRoom: PeerAvatarState[];
+  mutedIds: string[];
+  placedFurniture: PlacedFurnitureItem[];
+  cameraView: CameraViewMode;
+  isoZoomPreset: IsoZoomPreset;
+  followCamera: boolean;
+  isTalking: boolean;
+  voiceRange: VoiceRangeMode;
+  showVoiceRangeHint: boolean;
+  decorateMode: boolean;
+  placingCatalogId: string | null;
+  placingRotationDeg: number;
   spawnRequest: { x: number; z: number; nonce: number };
   walkTargetPortal: { portal: RoomPortal; nonce: number } | null;
   mobileMoveVec: { x: number; z: number };
   onEnterPortal: (portal: RoomPortal) => void;
   onNearbyPortalChange: (portal: RoomPortal | null) => void;
-  onAvatarCoordsChange: (coords: { x: number; z: number }) => void;
+  onAvatarCoordsChange: (coords: { x: number; z: number; yaw: number; isMoving: boolean }) => void;
+  onSelectPeer: (peer: PeerAvatarState) => void;
+  onPlaceFurnitureAt: (x: number, z: number) => void;
+  onSelectPlacedFurniture: (instanceId: string) => void;
+}
+
+interface PeerLabelOverlay {
+  id: string;
+  name: string;
+  verified: boolean;
+  isTalking: boolean;
+  message?: string;
+  x: number;
+  y: number;
 }
 
 const _mouse = new THREE.Vector2();
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
+const _proj = new THREE.Vector3();
+
+function hashLoadout(l: AvatarLoadout): string {
+  return `${l.skinTone}|${l.hairStyle}|${l.hairColor}|${l.outfitStyle}|${l.topColor}|${l.bottomColor}|${l.accentColor}|${l.shoeStyle}|${l.shoeColor}|${l.accessory}`;
+}
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -44,35 +88,89 @@ function detectSoftwareWebGL(): boolean {
 export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
   roomSpec,
   isLoftClaimed,
+  loadout,
+  peersInRoom,
+  mutedIds,
+  placedFurniture,
+  cameraView,
+  isoZoomPreset,
+  followCamera,
+  isTalking,
+  voiceRange,
+  showVoiceRangeHint,
+  decorateMode,
+  placingCatalogId,
+  placingRotationDeg,
   spawnRequest,
   walkTargetPortal,
   mobileMoveVec,
   onEnterPortal,
   onNearbyPortalChange,
   onAvatarCoordsChange,
+  onSelectPeer,
+  onPlaceFurnitureAt,
+  onSelectPlacedFurniture,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [peerLabels, setPeerLabels] = useState<PeerLabelOverlay[]>([]);
 
   const propsRef = useRef({
     roomSpec,
     isLoftClaimed,
+    loadout,
+    peersInRoom,
+    mutedIds,
+    placedFurniture,
+    cameraView,
+    isoZoomPreset,
+    followCamera,
+    isTalking,
+    voiceRange,
+    showVoiceRangeHint,
+    decorateMode,
+    placingCatalogId,
+    placingRotationDeg,
     mobileMoveVec,
     onEnterPortal,
     onNearbyPortalChange,
     onAvatarCoordsChange,
+    onSelectPeer,
+    onPlaceFurnitureAt,
+    onSelectPlacedFurniture,
   });
   propsRef.current = {
     roomSpec,
     isLoftClaimed,
+    loadout,
+    peersInRoom,
+    mutedIds,
+    placedFurniture,
+    cameraView,
+    isoZoomPreset,
+    followCamera,
+    isTalking,
+    voiceRange,
+    showVoiceRangeHint,
+    decorateMode,
+    placingCatalogId,
+    placingRotationDeg,
     mobileMoveVec,
     onEnterPortal,
     onNearbyPortalChange,
     onAvatarCoordsChange,
+    onSelectPeer,
+    onPlaceFurnitureAt,
+    onSelectPlacedFurniture,
   };
 
   const sceneCtlRef = useRef<{
     rebuildRoom: (spec: RoomShellSpec, claimed: boolean, sx: number, sz: number) => void;
+    rebuildLocalAvatar: (l: AvatarLoadout) => void;
+    syncPeers: (peers: PeerAvatarState[], muted: string[]) => void;
+    syncFurniture: (items: PlacedFurnitureItem[]) => void;
+    syncGhostFurniture: (catalogId: string | null, rotDeg: number) => void;
+    applyCameraMode: (view: CameraViewMode, zoomPreset: IsoZoomPreset) => void;
     walkToPortal: (portal: RoomPortal) => void;
     requestRender: () => void;
   } | null>(null);
@@ -136,8 +234,8 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     scene.add(rimLight);
 
     const aspect = container.clientWidth / Math.max(1, container.clientHeight);
-    const frustumHalf = 48;
-    const camera = new THREE.OrthographicCamera(
+    const frustumHalf = 36;
+    const orthoCam = new THREE.OrthographicCamera(
       -frustumHalf * aspect,
       frustumHalf * aspect,
       frustumHalf,
@@ -145,42 +243,84 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       -350,
       1100,
     );
-    camera.position.set(140, 118, 140);
-    camera.layers.enable(0);
-    camera.layers.enable(1);
+    orthoCam.position.set(140, 118, 140);
+    orthoCam.layers.enable(0);
+    orthoCam.layers.enable(1);
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = !isSoftwareGl;
-    controls.dampingFactor = 0.08;
-    controls.minPolarAngle = Math.PI / 6;
-    controls.maxPolarAngle = Math.PI / 2.4;
-    controls.minZoom = 0.25;
-    controls.maxZoom = 3.5;
-    controls.enablePan = false;
-    controls.target.set(0, 2, 0);
-    controls.update();
+    const perspCam = new THREE.PerspectiveCamera(48, aspect, 0.3, 600);
+    perspCam.position.set(0, 7, 10);
+    perspCam.layers.enable(0);
+    perspCam.layers.enable(1);
+
+    const orthoControls = new OrbitControls(orthoCam, renderer.domElement);
+    orthoControls.enableDamping = !isSoftwareGl;
+    orthoControls.dampingFactor = 0.08;
+    orthoControls.minPolarAngle = Math.PI / 6;
+    orthoControls.maxPolarAngle = Math.PI / 2.4;
+    orthoControls.minZoom = 0.22;
+    orthoControls.maxZoom = 4.6;
+    orthoControls.enablePan = false;
+    orthoControls.target.set(0, 1.5, 0);
+    orthoControls.update();
+
+    const perspControls = new OrbitControls(perspCam, renderer.domElement);
+    perspControls.enableDamping = !isSoftwareGl;
+    perspControls.dampingFactor = 0.08;
+    perspControls.minDistance = 4;
+    perspControls.maxDistance = 110;
+    perspControls.maxPolarAngle = Math.PI / 2.08;
+    perspControls.enabled = false;
+
+    let activeCam: THREE.Camera = orthoCam;
+    let activeControls: OrbitControls = orthoControls;
 
     const mats = createPromenadeMaterials(
       isSoftwareGl,
       renderer.capabilities.getMaxAnisotropy(),
     );
 
-    const avatar: ExplorerAvatarRig = createExplorerAvatar(mats);
-    scene.add(avatar.group);
+    let localAvatar: FashionDollRig = createFashionDollAvatar(propsRef.current.loadout, mats, {
+      isLocal: true,
+    });
+    scene.add(localAvatar.group);
 
     // Click-to-walk target ring
-    const ringGeo = new THREE.RingGeometry(0.65, 0.95, 28);
+    const ringGeo = new THREE.RingGeometry(0.55, 0.8, 28);
     ringGeo.rotateX(-Math.PI / 2);
     const ringMat = new THREE.MeshBasicMaterial({
-      color: 0x181a1f,
+      color: 0xf28fb1,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.72,
       side: THREE.DoubleSide,
     });
     const destRing = new THREE.Mesh(ringGeo, ringMat);
     destRing.position.y = 0.05;
     destRing.visible = false;
     scene.add(destRing);
+
+    // Peer rigs map
+    const peerRigs = new Map<
+      string,
+      {
+        rig: FashionDollRig;
+        loadoutHash: string;
+        targetX: number;
+        targetZ: number;
+        targetYaw: number;
+        isMoving: boolean;
+        peer: PeerAvatarState;
+      }
+    >();
+
+    // Furniture groups
+    let placedFurnitureSet: {
+      group: THREE.Group;
+      interactiveMeshes: THREE.Object3D[];
+      dispose: () => void;
+    } | null = null;
+    let ghostMesh: BuiltFurnitureMesh | null = null;
+    let ghostCatalogId: string | null = null;
+    let ghostPos = { x: 0, z: 0 };
 
     let currentShell: BuiltRoomShell | null = null;
     let activeSpec = propsRef.current.roomSpec;
@@ -194,6 +334,8 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       pendingPortal: null as RoomPortal | null,
       lastNearbyId: null as string | null,
       lastReport: 0,
+      lastLabelReport: 0,
+      isMoving: false,
     };
 
     const keys: Record<string, boolean> = {};
@@ -201,22 +343,150 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     const raycaster = new THREE.Raycaster();
     raycaster.layers.set(1);
 
-    function applyCameraFitForRoom(spec: RoomShellSpec, sx: number, sz: number) {
-      const maxDim = Math.max(spec.width, spec.depth);
-      const zoom =
-        maxDim <= 18
-          ? 2.35
-          : maxDim <= 30
-            ? 1.65
-            : maxDim <= 95
-              ? 0.72
-              : 0.54;
-      camera.zoom = zoom;
-      camera.updateProjectionMatrix();
+    function rebuildLocalAvatar(nextLoadout: AvatarLoadout) {
+      scene.remove(localAvatar.group);
+      localAvatar.dispose();
+      localAvatar = createFashionDollAvatar(nextLoadout, mats, { isLocal: true });
+      localAvatar.group.position.set(avatarState.x, 0, avatarState.z);
+      localAvatar.group.rotation.y = avatarState.yaw;
+      scene.add(localAvatar.group);
+      requestRender();
+    }
 
-      controls.target.set(sx, 2, sz);
-      camera.position.set(sx + 140, 118, sz + 140);
-      controls.update();
+    function syncPeers(peers: PeerAvatarState[], muted: string[]) {
+      const incomingIds = new Set(peers.map((p) => p.id));
+      for (const [id, entry] of peerRigs.entries()) {
+        if (!incomingIds.has(id)) {
+          scene.remove(entry.rig.group);
+          entry.rig.dispose();
+          peerRigs.delete(id);
+        }
+      }
+
+      for (const p of peers) {
+        const h = hashLoadout(p.loadout);
+        const existing = peerRigs.get(p.id);
+        if (!existing || existing.loadoutHash !== h) {
+          if (existing) {
+            scene.remove(existing.rig.group);
+            existing.rig.dispose();
+          }
+          const rig = createFashionDollAvatar(p.loadout, mats, {
+            isLocal: false,
+            peerId: p.id,
+          });
+          rig.group.position.set(p.x, 0, p.z);
+          rig.group.rotation.y = p.yaw;
+          scene.add(rig.group);
+          peerRigs.set(p.id, {
+            rig,
+            loadoutHash: h,
+            targetX: p.x,
+            targetZ: p.z,
+            targetYaw: p.yaw,
+            isMoving: p.isMoving,
+            peer: p,
+          });
+        } else {
+          existing.targetX = p.x;
+          existing.targetZ = p.z;
+          existing.targetYaw = p.yaw;
+          existing.isMoving = p.isMoving;
+          existing.peer = p;
+          const isMuted = muted.includes(p.id);
+          updateFashionDollVoiceVisual(
+            existing.rig,
+            p.isTalking && !isMuted,
+            p.voiceRange,
+            false,
+          );
+        }
+      }
+      requestRender();
+    }
+
+    function syncFurniture(items: PlacedFurnitureItem[]) {
+      if (placedFurnitureSet) {
+        scene.remove(placedFurnitureSet.group);
+        placedFurnitureSet.dispose();
+        placedFurnitureSet = null;
+      }
+      if (items.length > 0) {
+        placedFurnitureSet = buildPlacedFurnitureSet(items, mats);
+        scene.add(placedFurnitureSet.group);
+      }
+      requestRender();
+    }
+
+    function syncGhostFurniture(catalogId: string | null, rotDeg: number) {
+      if (catalogId !== ghostCatalogId) {
+        if (ghostMesh) {
+          scene.remove(ghostMesh.group);
+          ghostMesh.dispose();
+          ghostMesh = null;
+        }
+        ghostCatalogId = catalogId;
+        if (catalogId) {
+          ghostMesh = buildFurnitureGroup(catalogId, mats, { isGhost: true });
+          ghostMesh.group.position.set(ghostPos.x, 0, ghostPos.z);
+          scene.add(ghostMesh.group);
+        }
+      }
+      if (ghostMesh) {
+        ghostMesh.group.rotation.y = (rotDeg * Math.PI) / 180;
+      }
+      requestRender();
+    }
+
+    function applyCameraMode(view: CameraViewMode, zoomPreset: IsoZoomPreset) {
+      if (view === 'isometric') {
+        activeCam = orthoCam;
+        activeControls = orthoControls;
+        orthoControls.enabled = true;
+        perspControls.enabled = false;
+
+        if (zoomPreset === 'fit') {
+          const isoDiag = activeSpec.width * 0.72 + activeSpec.depth * 0.72;
+          orthoCam.zoom = THREE.MathUtils.clamp(62 / Math.max(12, isoDiag), 0.26, 2.2);
+          orthoCam.updateProjectionMatrix();
+          orthoControls.target.set(0, 1.5, 0);
+          orthoCam.position.set(140, 118, 140);
+          orthoControls.update();
+        } else {
+          const maxDim = Math.max(activeSpec.width, activeSpec.depth);
+          const minDim = Math.min(activeSpec.width, activeSpec.depth);
+          const baseZoom =
+            maxDim <= 18 ? 2.05 : maxDim <= 30 ? 1.55 : minDim <= 25 ? 1.35 : 1.15;
+          orthoCam.zoom = zoomPreset === 'close' ? Math.min(4.2, baseZoom * 1.45) : baseZoom;
+          orthoCam.updateProjectionMatrix();
+          orthoControls.target.set(avatarState.x, 1.5, avatarState.z);
+          orthoCam.position.set(avatarState.x + 140, 118, avatarState.z + 140);
+          orthoControls.update();
+        }
+      } else if (view === 'third-person') {
+        activeCam = perspCam;
+        activeControls = perspControls;
+        orthoControls.enabled = false;
+        perspControls.enabled = true;
+
+        const backX = -Math.sin(avatarState.yaw) * 6.5;
+        const backZ = -Math.cos(avatarState.yaw) * 6.5;
+        perspControls.target.set(avatarState.x, 1.75, avatarState.z);
+        perspCam.position.set(avatarState.x + backX, 4.1, avatarState.z + backZ);
+        perspControls.update();
+      } else {
+        // overhead plan perspective
+        activeCam = perspCam;
+        activeControls = perspControls;
+        orthoControls.enabled = false;
+        perspControls.enabled = true;
+
+        const h = THREE.MathUtils.clamp(Math.max(activeSpec.width, activeSpec.depth) * 0.75, 16, 110);
+        perspControls.target.set(0, 0, 0);
+        perspCam.position.set(0, h, 8);
+        perspControls.update();
+      }
+      requestRender();
     }
 
     function rebuildRoom(
@@ -233,8 +503,8 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       currentShell = buildIsoRoomShell(spec, mats, claimed);
       scene.add(currentShell.group);
 
-      const hw = Math.max(1, spec.width / 2 - 1.2);
-      const hd = Math.max(1, spec.depth / 2 - 1.2);
+      const hw = Math.max(0.6, spec.width / 2 - 0.85);
+      const hd = Math.max(0.6, spec.depth / 2 - 0.85);
       avatarState.x = THREE.MathUtils.clamp(sx, -hw, hw);
       avatarState.z = THREE.MathUtils.clamp(sz, -hd, hd);
       avatarState.destX = null;
@@ -243,15 +513,20 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       avatarState.lastNearbyId = null;
       destRing.visible = false;
 
-      avatar.group.position.set(avatarState.x, 0, avatarState.z);
-      applyCameraFitForRoom(spec, avatarState.x, avatarState.z);
+      localAvatar.group.position.set(avatarState.x, 0, avatarState.z);
+      applyCameraMode(propsRef.current.cameraView, propsRef.current.isoZoomPreset);
       propsRef.current.onNearbyPortalChange(null);
-      propsRef.current.onAvatarCoordsChange({ x: avatarState.x, z: avatarState.z });
+      propsRef.current.onAvatarCoordsChange({
+        x: avatarState.x,
+        z: avatarState.z,
+        yaw: avatarState.yaw,
+        isMoving: false,
+      });
       requestRender();
     }
 
     function walkToPortal(portal: RoomPortal) {
-      const inset = 1.45;
+      const inset = 1.15;
       const px =
         portal.wall === 'west'
           ? portal.x + inset
@@ -308,8 +583,15 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       let active = false;
       const p = propsRef.current;
 
-      // Keyboard / D-pad relative to camera horizontal direction
-      camera.getWorldDirection(_forward);
+      // Update local talking/voice range ring
+      updateFashionDollVoiceVisual(
+        localAvatar,
+        p.isTalking,
+        p.voiceRange,
+        p.showVoiceRangeHint,
+      );
+
+      activeCam.getWorldDirection(_forward);
       _forward.y = 0;
       if (_forward.lengthSq() < 0.001) _forward.set(-1, 0, -1);
       _forward.normalize();
@@ -327,10 +609,9 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
 
       let vx = 0;
       let vz = 0;
-      const speed = activeSpec.width <= 20 ? 10 : 20;
+      const speed = activeSpec.width <= 20 ? 8.5 : 17;
 
       if (Math.abs(keyF) > 0.01 || Math.abs(keyR) > 0.01) {
-        // Manual key input cancels click-to-walk target
         avatarState.destX = null;
         avatarState.destZ = null;
         avatarState.pendingPortal = null;
@@ -364,62 +645,98 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       }
 
       if (Math.abs(vx) > 0.01 || Math.abs(vz) > 0.01) {
-        const hw = Math.max(0.8, activeSpec.width / 2 - 1.1);
-        const hd = Math.max(0.8, activeSpec.depth / 2 - 1.1);
+        avatarState.isMoving = true;
+        const hw = Math.max(0.6, activeSpec.width / 2 - 0.85);
+        const hd = Math.max(0.6, activeSpec.depth / 2 - 0.85);
         avatarState.x = THREE.MathUtils.clamp(avatarState.x + vx * dt, -hw, hw);
         avatarState.z = THREE.MathUtils.clamp(avatarState.z + vz * dt, -hd, hd);
-        avatar.group.position.set(avatarState.x, 0, avatarState.z);
+        localAvatar.group.position.set(avatarState.x, 0, avatarState.z);
 
         const targetYaw = Math.atan2(vx, vz);
         let diff = targetYaw - avatarState.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         avatarState.yaw += diff * Math.min(1, 14 * dt);
-        avatar.group.rotation.y = avatarState.yaw;
+        localAvatar.group.rotation.y = avatarState.yaw;
 
-        // Walking stride animation
-        avatar.walkPhase += dt * 11;
-        const swing = Math.sin(avatar.walkPhase) * 0.55;
-        avatar.leftLeg.rotation.x = swing;
-        avatar.rightLeg.rotation.x = -swing;
-        avatar.leftArm.rotation.x = -swing * 0.7;
-        avatar.rightArm.rotation.x = swing * 0.7;
+        localAvatar.walkPhase += dt * 11;
+        const swing = Math.sin(localAvatar.walkPhase) * 0.55;
+        localAvatar.leftLeg.rotation.x = swing;
+        localAvatar.rightLeg.rotation.x = -swing;
+        localAvatar.leftArm.rotation.x = -swing * 0.7;
+        localAvatar.rightArm.rotation.x = swing * 0.7;
 
         active = true;
       } else {
-        // Settle limbs smoothly back to idle stance
-        avatar.leftLeg.rotation.x = THREE.MathUtils.damp(avatar.leftLeg.rotation.x, 0, 12, dt);
-        avatar.rightLeg.rotation.x = THREE.MathUtils.damp(avatar.rightLeg.rotation.x, 0, 12, dt);
-        avatar.leftArm.rotation.x = THREE.MathUtils.damp(avatar.leftArm.rotation.x, 0, 12, dt);
-        avatar.rightArm.rotation.x = THREE.MathUtils.damp(avatar.rightArm.rotation.x, 0, 12, dt);
-        if (Math.abs(avatar.leftLeg.rotation.x) > 0.01) active = true;
+        avatarState.isMoving = false;
+        localAvatar.leftLeg.rotation.x = THREE.MathUtils.damp(localAvatar.leftLeg.rotation.x, 0, 12, dt);
+        localAvatar.rightLeg.rotation.x = THREE.MathUtils.damp(localAvatar.rightLeg.rotation.x, 0, 12, dt);
+        localAvatar.leftArm.rotation.x = THREE.MathUtils.damp(localAvatar.leftArm.rotation.x, 0, 12, dt);
+        localAvatar.rightArm.rotation.x = THREE.MathUtils.damp(localAvatar.rightArm.rotation.x, 0, 12, dt);
+        if (Math.abs(localAvatar.leftLeg.rotation.x) > 0.01) active = true;
       }
 
-      // Smoothly track avatar with ISO camera target (preserving user orbit offset!)
-      const targetDx = avatarState.x - controls.target.x;
-      const targetDz = avatarState.z - controls.target.z;
-      if (Math.abs(targetDx) > 0.02 || Math.abs(targetDz) > 0.02) {
-        const stepX = THREE.MathUtils.damp(0, targetDx, 6.5, dt);
-        const stepZ = THREE.MathUtils.damp(0, targetDz, 6.5, dt);
-        controls.target.x += stepX;
-        controls.target.z += stepZ;
-        camera.position.x += stepX;
-        camera.position.z += stepZ;
+      // Smoothly animate peer avatars
+      for (const entry of peerRigs.values()) {
+        const dx = entry.targetX - entry.rig.group.position.x;
+        const dz = entry.targetZ - entry.rig.group.position.z;
+        if (Math.abs(dx) > 0.02 || Math.abs(dz) > 0.02) {
+          entry.rig.group.position.x += THREE.MathUtils.damp(0, dx, 8, dt);
+          entry.rig.group.position.z += THREE.MathUtils.damp(0, dz, 8, dt);
+          active = true;
+        }
+        let dyaw = entry.targetYaw - entry.rig.group.rotation.y;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        if (Math.abs(dyaw) > 0.01) {
+          entry.rig.group.rotation.y += dyaw * Math.min(1, 10 * dt);
+          active = true;
+        }
+        if (entry.isMoving || Math.hypot(dx, dz) > 0.15) {
+          entry.rig.walkPhase += dt * 10;
+          const s = Math.sin(entry.rig.walkPhase) * 0.5;
+          entry.rig.leftLeg.rotation.x = s;
+          entry.rig.rightLeg.rotation.x = -s;
+          entry.rig.leftArm.rotation.x = -s * 0.65;
+          entry.rig.rightArm.rotation.x = s * 0.65;
+          active = true;
+        } else {
+          entry.rig.leftLeg.rotation.x = THREE.MathUtils.damp(entry.rig.leftLeg.rotation.x, 0, 10, dt);
+          entry.rig.rightLeg.rotation.x = THREE.MathUtils.damp(entry.rig.rightLeg.rotation.x, 0, 10, dt);
+          entry.rig.leftArm.rotation.x = THREE.MathUtils.damp(entry.rig.leftArm.rotation.x, 0, 10, dt);
+          entry.rig.rightArm.rotation.x = THREE.MathUtils.damp(entry.rig.rightArm.rotation.x, 0, 10, dt);
+        }
+      }
+
+      // Camera follow logic (F toggle or Third-Person camera)
+      const shouldFollow =
+        (p.followCamera && p.cameraView !== 'overhead' && !(p.cameraView === 'isometric' && p.isoZoomPreset === 'fit')) ||
+        p.cameraView === 'third-person';
+      if (shouldFollow) {
+        const targetDx = avatarState.x - activeControls.target.x;
+        const targetDz = avatarState.z - activeControls.target.z;
+        if (Math.abs(targetDx) > 0.02 || Math.abs(targetDz) > 0.02) {
+          const stepX = THREE.MathUtils.damp(0, targetDx, 6.5, dt);
+          const stepZ = THREE.MathUtils.damp(0, targetDz, 6.5, dt);
+          activeControls.target.x += stepX;
+          activeControls.target.z += stepZ;
+          activeCam.position.x += stepX;
+          activeCam.position.z += stepZ;
+          active = true;
+        }
+      }
+
+      if (activeControls.update() && !isSoftwareGl) {
         active = true;
       }
 
-      if (controls.update() && !isSoftwareGl) {
-        active = true;
-      }
-
-      // Nearby portal check
       const now = performance.now();
       if (now - avatarState.lastReport > 90) {
         avatarState.lastReport = now;
         let nearest: RoomPortal | null = null;
-        let bestD2 = 22; // ~4.7 units trigger zone
+        let bestD2 = 16;
         for (const portal of activeSpec.portals) {
-          const inset = 1.45;
+          const inset = 1.15;
           const px =
             portal.wall === 'west'
               ? portal.x + inset
@@ -443,7 +760,51 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           avatarState.lastNearbyId = nextId;
           p.onNearbyPortalChange(nearest);
         }
-        p.onAvatarCoordsChange({ x: avatarState.x, z: avatarState.z });
+        p.onAvatarCoordsChange({
+          x: avatarState.x,
+          z: avatarState.z,
+          yaw: avatarState.yaw,
+          isMoving: avatarState.isMoving,
+        });
+      }
+
+      // Project peer head labels cleanly onto 2D viewport
+      const el = mountRef.current;
+      if (el && now - avatarState.lastLabelReport > 110) {
+        avatarState.lastLabelReport = now;
+        const w = el.clientWidth;
+        const h = el.clientHeight;
+        const labels: PeerLabelOverlay[] = [];
+        for (const entry of peerRigs.values()) {
+          _proj.set(
+            entry.rig.group.position.x,
+            2.45,
+            entry.rig.group.position.z,
+          );
+          _proj.project(activeCam);
+          if (_proj.z < 1) {
+            const sx = (_proj.x * 0.5 + 0.5) * w;
+            const sy = (-_proj.y * 0.5 + 0.5) * h;
+            if (sx > 24 && sx < w - 24 && sy > 24 && sy < h - 24) {
+              const recentMsg =
+                entry.peer.lastMessage &&
+                entry.peer.lastMessageAt &&
+                Date.now() - entry.peer.lastMessageAt < 5000
+                  ? entry.peer.lastMessage
+                  : undefined;
+              labels.push({
+                id: entry.peer.id,
+                name: entry.peer.loadout.displayName,
+                verified: entry.peer.verified,
+                isTalking: entry.peer.isTalking && !p.mutedIds.includes(entry.peer.id),
+                message: recentMsg,
+                x: sx,
+                y: sy,
+              });
+            }
+          }
+        }
+        setPeerLabels(labels);
       }
 
       return active;
@@ -461,10 +822,10 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         renderDirty = false;
         const delta = clock.getDelta();
         const keepGoing = step(delta);
-        renderer.render(scene, camera);
+        renderer.render(scene, activeCam);
         const done = () => {
           renderBusy = false;
-          if (keepGoing || renderDirty || Object.values(keys).some(Boolean)) {
+          if (keepGoing || renderDirty || Object.values(keys).some(Boolean) || peerRigs.size > 0) {
             requestRender();
           }
         };
@@ -472,6 +833,26 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         else done();
       });
     }
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!ghostMesh || !currentShell) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      _mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      _mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(_mouse, activeCam);
+      const hits = raycaster.intersectObject(currentShell.floorMesh, false);
+      if (hits.length > 0) {
+        const pt = hits[0].point;
+        const hw = Math.max(0.8, activeSpec.width / 2 - 1.1);
+        const hd = Math.max(0.8, activeSpec.depth / 2 - 1.1);
+        ghostPos = {
+          x: Math.round(THREE.MathUtils.clamp(pt.x, -hw, hw) * 2) / 2,
+          z: Math.round(THREE.MathUtils.clamp(pt.z, -hd, hd) * 2) / 2,
+        };
+        ghostMesh.group.position.set(ghostPos.x, 0, ghostPos.z);
+        requestRender();
+      }
+    };
 
     const onPointerDown = (e: PointerEvent) => {
       pointerDownPos = { x: e.clientX, y: e.clientY };
@@ -484,9 +865,56 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       const rect = renderer.domElement.getBoundingClientRect();
       _mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       _mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(_mouse, camera);
+      raycaster.setFromCamera(_mouse, activeCam);
 
-      // 1. Did user click a door / elevator portal pad?
+      const p = propsRef.current;
+
+      // 1. Placing furniture in Decorate Mode
+      if (p.placingCatalogId) {
+        const floorHits = raycaster.intersectObject(currentShell.floorMesh, false);
+        if (floorHits.length > 0) {
+          const pt = floorHits[0].point;
+          const hw = Math.max(0.8, activeSpec.width / 2 - 1.1);
+          const hd = Math.max(0.8, activeSpec.depth / 2 - 1.1);
+          const tx = Math.round(THREE.MathUtils.clamp(pt.x, -hw, hw) * 2) / 2;
+          const tz = Math.round(THREE.MathUtils.clamp(pt.z, -hd, hd) * 2) / 2;
+          p.onPlaceFurnitureAt(tx, tz);
+        }
+        return;
+      }
+
+      // 2. Selecting placed furniture while in Decorate Mode
+      if (p.decorateMode && placedFurnitureSet && placedFurnitureSet.interactiveMeshes.length > 0) {
+        const furnHits = raycaster.intersectObjects(placedFurnitureSet.interactiveMeshes, false);
+        if (furnHits.length > 0) {
+          const id = furnHits[0].object.userData.furnitureInstanceId as string;
+          if (id) {
+            p.onSelectPlacedFurniture(id);
+            return;
+          }
+        }
+      }
+
+      // 3. Clicking another peer avatar to inspect / DM / friend / moderate
+      const peerHitMeshes: THREE.Object3D[] = [];
+      for (const entry of peerRigs.values()) {
+        entry.rig.group.traverse((child) => {
+          if (child.userData.peerId) peerHitMeshes.push(child);
+        });
+      }
+      if (peerHitMeshes.length > 0) {
+        const peerHits = raycaster.intersectObjects(peerHitMeshes, false);
+        if (peerHits.length > 0) {
+          const peerId = peerHits[0].object.userData.peerId as string;
+          const found = peerRigs.get(peerId)?.peer;
+          if (found) {
+            p.onSelectPeer(found);
+            return;
+          }
+        }
+      }
+
+      // 4. Clicking a door or elevator portal pad
       const portalHits = raycaster.intersectObjects(currentShell.portalMeshes, false);
       if (portalHits.length > 0) {
         const portal = portalHits[0].object.userData.portal as RoomPortal;
@@ -494,12 +922,12 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         return;
       }
 
-      // 2. Did user click the room floor to walk there (Highrise ISO click-to-move)?
+      // 5. Clicking the room floor to walk there
       const floorHits = raycaster.intersectObject(currentShell.floorMesh, false);
       if (floorHits.length > 0) {
         const pt = floorHits[0].point;
-        const hw = Math.max(0.8, activeSpec.width / 2 - 1.1);
-        const hd = Math.max(0.8, activeSpec.depth / 2 - 1.1);
+        const hw = Math.max(0.6, activeSpec.width / 2 - 0.85);
+        const hd = Math.max(0.6, activeSpec.depth / 2 - 0.85);
         const tx = THREE.MathUtils.clamp(pt.x, -hw, hw);
         const tz = THREE.MathUtils.clamp(pt.z, -hd, hd);
         avatarState.destX = tx;
@@ -534,16 +962,22 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       const w = container.clientWidth;
       const h = Math.max(1, container.clientHeight);
       const a = w / h;
-      camera.left = -frustumHalf * a;
-      camera.right = frustumHalf * a;
-      camera.top = frustumHalf;
-      camera.bottom = -frustumHalf;
-      camera.updateProjectionMatrix();
+      orthoCam.left = -frustumHalf * a;
+      orthoCam.right = frustumHalf * a;
+      orthoCam.top = frustumHalf;
+      orthoCam.bottom = -frustumHalf;
+      orthoCam.updateProjectionMatrix();
+
+      perspCam.aspect = a;
+      perspCam.updateProjectionMatrix();
+
       renderer.setSize(w, h);
       requestRender();
     };
 
-    controls.addEventListener('change', requestRender);
+    orthoControls.addEventListener('change', requestRender);
+    perspControls.addEventListener('change', requestRender);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     window.addEventListener('keydown', onKeyDown);
@@ -552,23 +986,31 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
 
     sceneCtlRef.current = {
       rebuildRoom,
+      rebuildLocalAvatar,
+      syncPeers,
+      syncFurniture,
+      syncGhostFurniture,
+      applyCameraMode,
       walkToPortal,
       requestRender,
     };
 
-    // Initial build
     rebuildRoom(
       propsRef.current.roomSpec,
       propsRef.current.isLoftClaimed,
       spawnRequest.x,
       spawnRequest.z,
     );
+    syncPeers(propsRef.current.peersInRoom, propsRef.current.mutedIds);
+    syncFurniture(propsRef.current.placedFurniture);
 
     return () => {
       isDisposed = true;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
-      controls.removeEventListener('change', requestRender);
+      orthoControls.removeEventListener('change', requestRender);
+      perspControls.removeEventListener('change', requestRender);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('webglcontextlost', onLost);
@@ -576,8 +1018,16 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('resize', onResize);
-      controls.dispose();
+      orthoControls.dispose();
+      perspControls.dispose();
       if (currentShell) currentShell.dispose();
+      if (placedFurnitureSet) placedFurnitureSet.dispose();
+      if (ghostMesh) ghostMesh.dispose();
+      localAvatar.dispose();
+      for (const entry of peerRigs.values()) {
+        entry.rig.dispose();
+      }
+      peerRigs.clear();
       ringGeo.dispose();
       ringMat.dispose();
       mats.dispose();
@@ -599,6 +1049,31 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     );
   }, [roomSpec.id, roomSpec.floorId, isLoftClaimed, spawnRequest.nonce]);
 
+  const loadoutHash = hashLoadout(loadout);
+  useEffect(() => {
+    sceneCtlRef.current?.rebuildLocalAvatar(loadout);
+  }, [loadoutHash]);
+
+  useEffect(() => {
+    sceneCtlRef.current?.syncPeers(peersInRoom, mutedIds);
+  }, [peersInRoom, mutedIds]);
+
+  useEffect(() => {
+    sceneCtlRef.current?.syncFurniture(placedFurniture);
+  }, [placedFurniture, roomSpec.id]);
+
+  useEffect(() => {
+    sceneCtlRef.current?.syncGhostFurniture(placingCatalogId, placingRotationDeg);
+  }, [placingCatalogId, placingRotationDeg]);
+
+  useEffect(() => {
+    sceneCtlRef.current?.applyCameraMode(cameraView, isoZoomPreset);
+  }, [cameraView, isoZoomPreset]);
+
+  useEffect(() => {
+    sceneCtlRef.current?.requestRender();
+  }, [isTalking, voiceRange, showVoiceRangeHint]);
+
   useEffect(() => {
     if (walkTargetPortal && sceneCtlRef.current) {
       sceneCtlRef.current.walkToPortal(walkTargetPortal.portal);
@@ -613,7 +1088,39 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#F4F3EE]">
-      <div ref={mountRef} className="w-full h-full cursor-pointer" />
+      <div
+        ref={mountRef}
+        className={`w-full h-full ${placingCatalogId ? 'cursor-crosshair' : 'cursor-pointer'}`}
+      />
+
+      {/* Projected Peer Nameplates & Speech Bubbles */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+        {peerLabels.map((lbl) => (
+          <div
+            key={lbl.id}
+            style={{ transform: `translate3d(${lbl.x}px, ${lbl.y}px, 0) translate(-50%, -100%)` }}
+            className="absolute top-0 left-0 flex flex-col items-center gap-1"
+          >
+            {lbl.message && (
+              <div className="max-w-[180px] px-2.5 py-1 text-[11px] leading-snug text-[#181A1F] bg-[#FFFFFF]/[0.96] border border-[#F28FB1]/50 rounded-lg shadow-sm text-center">
+                {lbl.message}
+              </div>
+            )}
+            <div className="flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[#181A1F] bg-[#FFFFFF]/[0.94] border border-[#181A1F]/12 rounded-md shadow-xs whitespace-nowrap">
+              {lbl.isTalking && (
+                <span className="w-2 h-2 rounded-full bg-[#9D7CF4]" aria-label="Speaking" />
+              )}
+              <span>{lbl.name}</span>
+              {lbl.verified && (
+                <span className="text-[10px] font-bold text-[#2BA866]" title="Verified">
+                  ✓
+                </span>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+
       {contextLost && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#F4F3EE] text-[#181A1F] p-8 text-center">
           <p className="font-display text-lg font-semibold">WebGL Context Paused</p>

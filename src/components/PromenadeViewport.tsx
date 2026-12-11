@@ -374,10 +374,10 @@ export const PromenadeViewport: React.FC<PromenadeViewportProps> = ({
           ? ridingRig.currentY
           : FLOOR_BY_ID[walkState.floorId].index * (FLOOR_HEIGHT + currentExploded);
 
-        camera.position.set(walkState.x, baseY + 3.5, walkState.z);
+        camera.position.set(walkState.x, baseY + 1.95, walkState.z);
         _vec3.set(
           walkState.x + Math.sin(walkState.yaw) * Math.cos(walkState.pitch) * 10,
-          baseY + 3.5 + Math.sin(walkState.pitch) * 10,
+          baseY + 1.95 + Math.sin(walkState.pitch) * 10,
           walkState.z + Math.cos(walkState.yaw) * Math.cos(walkState.pitch) * 10,
         );
         camera.lookAt(_vec3);

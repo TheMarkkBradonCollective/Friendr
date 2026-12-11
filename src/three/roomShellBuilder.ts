@@ -57,7 +57,8 @@ function createSwingArcLines(
 }
 
 export function createExplorerAvatar(mats: PromenadeMaterials): ExplorerAvatarRig {
-  // Human scale: 1 unit = 0.475 m -> ~1.71 m tall = 3.60 units, ~0.48 m wide = 1.0 unit
+  // Human scale calibrated to room capacity tiles (~2.15 units tall, ~0.85 units shoulder width)
+  // Makes 8x10 (cap 12), 11x6 (cap 10), and 120x80 (cap 1,450) match true visual occupancy
   const group = new THREE.Group();
   const geos: THREE.BufferGeometry[] = [];
 
@@ -88,7 +89,7 @@ export function createExplorerAvatar(mats: PromenadeMaterials): ExplorerAvatarRi
   });
 
   // 1. Contact shadow disc
-  const shadowGeo = new THREE.CircleGeometry(0.95, 24);
+  const shadowGeo = new THREE.CircleGeometry(0.56, 24);
   geos.push(shadowGeo);
   const shadow = new THREE.Mesh(shadowGeo, mats.contactShadow);
   shadow.rotation.x = -Math.PI / 2;
@@ -96,66 +97,66 @@ export function createExplorerAvatar(mats: PromenadeMaterials): ExplorerAvatarRi
   group.add(shadow);
 
   // 2. Legs
-  const legGeo = new THREE.CapsuleGeometry(0.2, 0.9, 4, 10);
-  legGeo.translate(0, -0.55, 0);
+  const legGeo = new THREE.CapsuleGeometry(0.12, 0.54, 4, 10);
+  legGeo.translate(0, -0.33, 0);
   geos.push(legGeo);
 
   const leftLeg = new THREE.Mesh(legGeo, trouserMat);
-  leftLeg.position.set(-0.25, 1.35, 0);
+  leftLeg.position.set(-0.15, 0.81, 0);
   leftLeg.castShadow = true;
   group.add(leftLeg);
 
   const rightLeg = new THREE.Mesh(legGeo, trouserMat);
-  rightLeg.position.set(0.25, 1.35, 0);
+  rightLeg.position.set(0.15, 0.81, 0);
   rightLeg.castShadow = true;
   group.add(rightLeg);
 
   // 3. Torso
-  const torsoGeo = new THREE.CapsuleGeometry(0.45, 0.72, 6, 14);
+  const torsoGeo = new THREE.CapsuleGeometry(0.27, 0.43, 6, 14);
   geos.push(torsoGeo);
   const torso = new THREE.Mesh(torsoGeo, bodyMat);
-  torso.position.set(0, 2.05, 0);
+  torso.position.set(0, 1.23, 0);
   torso.castShadow = true;
   group.add(torso);
 
   // 4. Friendr chest mark
-  const emblemGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.06, 16);
+  const emblemGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.04, 16);
   emblemGeo.rotateX(Math.PI / 2);
   geos.push(emblemGeo);
   const e1 = new THREE.Mesh(emblemGeo, accentPink);
-  e1.position.set(-0.08, 2.2, 0.44);
+  e1.position.set(-0.05, 1.32, 0.26);
   group.add(e1);
   const e2 = new THREE.Mesh(emblemGeo, accentBlue);
-  e2.position.set(0.08, 2.2, 0.44);
+  e2.position.set(0.05, 1.32, 0.26);
   group.add(e2);
 
   // 5. Arms
-  const armGeo = new THREE.CapsuleGeometry(0.14, 0.68, 4, 10);
-  armGeo.translate(0, -0.4, 0);
+  const armGeo = new THREE.CapsuleGeometry(0.085, 0.41, 4, 10);
+  armGeo.translate(0, -0.24, 0);
   geos.push(armGeo);
 
   const leftArm = new THREE.Mesh(armGeo, bodyMat);
-  leftArm.position.set(-0.6, 2.42, 0);
+  leftArm.position.set(-0.36, 1.45, 0);
   leftArm.castShadow = true;
   group.add(leftArm);
 
   const rightArm = new THREE.Mesh(armGeo, bodyMat);
-  rightArm.position.set(0.6, 2.42, 0);
+  rightArm.position.set(0.36, 1.45, 0);
   rightArm.castShadow = true;
   group.add(rightArm);
 
   // 6. Head + hair
-  const headGeo = new THREE.SphereGeometry(0.41, 18, 16);
+  const headGeo = new THREE.SphereGeometry(0.245, 18, 16);
   geos.push(headGeo);
   const head = new THREE.Mesh(headGeo, skinMat);
-  head.position.set(0, 3.05, 0);
+  head.position.set(0, 1.83, 0);
   head.castShadow = true;
   group.add(head);
 
-  const capGeo = new THREE.SphereGeometry(0.43, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55);
+  const capGeo = new THREE.SphereGeometry(0.258, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55);
   geos.push(capGeo);
   const hair = new THREE.Mesh(capGeo, bodyMat);
-  hair.position.set(0, 3.09, -0.03);
+  hair.position.set(0, 1.855, -0.02);
   group.add(hair);
 
   return {
@@ -191,7 +192,7 @@ export function buildIsoRoomShell(
   shadow.position.set(0, -slabH - 0.8, 0);
   group.add(shadow);
 
-  // 2. Architectural Room Plinth / Floor Slab scaled cleanly to 10-unit bays
+  // 2. Architectural Room Plinth / Floor Slab scaled cleanly to 10-unit bays (4x4 capacity grid per bay)
   const slabGeo = new THREE.BoxGeometry(w, slabH, d);
   geos.push(slabGeo);
 
@@ -235,7 +236,7 @@ export function buildIsoRoomShell(
   trim.position.y = -slabH + 0.18;
   group.add(trim);
 
-  // Empty building shell wall builder (grand 9.5-unit ceiling height on concourses/wings, 6.5 on small rooms)
+  // Empty building shell wall builder with structural bays, mullioned windows & real doors
   const buildRoomWall = (
     wallSide: 'north' | 'south' | 'west' | 'east',
     length: number,
@@ -247,16 +248,90 @@ export function buildIsoRoomShell(
     const isNS = wallSide === 'north' || wallSide === 'south';
     const sorted = [...portalsOnWall].sort((a, b) => (isNS ? a.x - b.x : a.z - b.z));
     let cursor = -length / 2;
+    const insideSign: 1 | -1 = wallSide === 'north' || wallSide === 'west' ? 1 : -1;
 
-    const addSeg = (segLen: number, centerPos: number, segH: number, yBase: number, mat: THREE.Material) => {
-      if (segLen <= 0.05 || segH <= 0.05) return;
-      const g = new THREE.BoxGeometry(segLen, segH, wallThick);
+    const addSeg = (
+      segLen: number,
+      centerPos: number,
+      segH: number,
+      yBase: number,
+      mat: THREE.Material,
+      thick = wallThick,
+      castShadow = !isCutawayFront,
+    ) => {
+      if (segLen <= 0.04 || segH <= 0.04) return;
+      const g = new THREE.BoxGeometry(segLen, segH, thick);
       geos.push(g);
       const m = new THREE.Mesh(g, mat);
       m.position.set(centerPos, yBase + segH / 2, 0);
-      m.castShadow = !isCutawayFront;
+      m.castShadow = castShadow;
       m.receiveShadow = true;
       wg.add(m);
+    };
+
+    const addWallSpan = (segW: number, cx: number) => {
+      if (segW <= 0.05) return;
+      // Add framed, mullioned architectural windows on back walls (both large halls & smaller shop/loft walls)
+      const minWinW = height >= 6.0 ? 5.5 : 3.2;
+      if (!isCutawayFront && spec.kind !== 'roof' && spec.kind !== 'elevator' && segW >= minWinW) {
+        const sillH = height >= 6.0 ? 1.35 : 1.35;
+        const headerH = height >= 6.0 ? 1.15 : 0.85;
+        const winH = Math.max(1.2, height - sillH - headerH);
+        const spanLeft = cx - segW / 2;
+
+        // Wall below & above window
+        addSeg(segW, cx, sillH, 0, mats.wallBody);
+        addSeg(segW, cx, headerH, sillH + winH, mats.wallBody);
+        // Sill & head trim frame
+        addSeg(segW, cx, 0.14, sillH, mats.doorFrame, wallThick + 0.14, false);
+        addSeg(segW, cx, 0.12, sillH + winH - 0.12, mats.doorFrame, wallThick + 0.08, false);
+        // Glass pane
+        addSeg(segW - 0.2, cx, winH - 0.24, sillH + 0.14, mats.facadeGlass, 0.14, false);
+
+        // Vertical window mullions every ~4.5 units
+        const bays = Math.max(1, Math.round(segW / 4.5));
+        const bayW = segW / bays;
+        for (let b = 0; b <= bays; b++) {
+          const mx = spanLeft + b * bayW;
+          addSeg(0.14, mx, winH, sillH, mats.doorFrame, wallThick + 0.06, false);
+        }
+
+        // Wall top cap
+        addSeg(segW, cx, 0.24, height, mats.wallCap);
+      } else {
+        addSeg(segW, cx, height, 0, mats.wallBody);
+        addSeg(segW, cx, 0.24, height, mats.wallCap);
+      }
+    };
+
+    const addDoorLeaf = (
+      hingeX: number,
+      leafW: number,
+      leafH: number,
+      swingSignX: 1 | -1,
+      openAngle: number,
+      mat: THREE.Material,
+    ) => {
+      if (leafW <= 0.1 || leafH <= 0.1) return;
+      const pivot = new THREE.Group();
+      pivot.position.set(hingeX, 0, 0);
+      pivot.rotation.y = -insideSign * swingSignX * openAngle;
+
+      const leafGeo = new THREE.BoxGeometry(leafW, leafH, 0.1);
+      geos.push(leafGeo);
+      const leafMesh = new THREE.Mesh(leafGeo, mat);
+      leafMesh.position.set(swingSignX * (leafW / 2), leafH / 2, 0);
+      leafMesh.castShadow = !isCutawayFront;
+      pivot.add(leafMesh);
+
+      // Door handle bar
+      const handleGeo = new THREE.BoxGeometry(0.06, 0.32, 0.18);
+      geos.push(handleGeo);
+      const handle = new THREE.Mesh(handleGeo, mats.brushedMetal);
+      handle.position.set(swingSignX * (leafW - 0.22), Math.min(1.1, leafH * 0.48), 0);
+      pivot.add(handle);
+
+      wg.add(pivot);
     };
 
     for (const p of sorted) {
@@ -266,34 +341,63 @@ export function buildIsoRoomShell(
 
       if (start > cursor + 0.02) {
         const segW = start - cursor;
-        const cx = cursor + segW / 2;
-        addSeg(segW, cx, height, 0, mats.wallBody);
-        addSeg(segW, cx, 0.28, height, mats.wallCap);
+        addWallSpan(segW, cursor + segW / 2);
       }
 
-      // Door jambs at exact 0.90x2.10m / double / wing scale
-      const frameH = isCutawayFront ? Math.min(height + 1.4, SINGLE_DOOR_HEIGHT) : SINGLE_DOOR_HEIGHT;
-      addSeg(0.22, start + 0.11, frameH, 0, mats.doorFrame);
-      addSeg(0.22, end - 0.11, frameH, 0, mats.doorFrame);
-
+      // Door height proportional to 2.15-unit avatar: 3.15 standard (1.46x), 4.45 grand lobby/wing doors
+      const doorH = p.width >= 6.0 ? Math.min(height - 0.5, 4.45) : Math.min(height - 0.5, 3.15);
+      const frameH = isCutawayFront ? Math.min(height + 1.2, doorH) : doorH;
+      addSeg(0.18, start + 0.09, frameH, 0, mats.doorFrame, wallThick + 0.1);
+      addSeg(0.18, end - 0.09, frameH, 0, mats.doorFrame, wallThick + 0.1);
       if (!isCutawayFront) {
-        addSeg(p.width, center, height - SINGLE_DOOR_HEIGHT, SINGLE_DOOR_HEIGHT, mats.wallBody);
-        addSeg(p.width, center, 0.28, height, mats.wallCap);
+        addSeg(p.width, center, 0.16, frameH - 0.16, mats.doorFrame, wallThick + 0.1, false);
+        addSeg(p.width, center, Math.max(0.2, height - doorH), doorH, mats.wallBody);
+        addSeg(p.width, center, 0.24, height, mats.wallCap);
       }
 
-      // Blueprint floor swing arc
-      if (!p.isElevator) {
-        const arcDir: 1 | -1 = wallSide === 'north' || wallSide === 'west' ? 1 : -1;
-        const arc = createSwingArcLines(p.width, p.isDouble, arcDir, mats.swingLine);
-        arc.position.set(center, 0, 0);
-        wg.add(arc);
-      } else {
+      const leafRenderH = isCutawayFront ? Math.max(0.95, frameH * 0.72) : doorH - 0.14;
+
+      if (p.isElevator) {
+        // Twin sliding brushed-metal elevator doors parted to show lift entry
+        const slideW = (p.width - 0.36) * 0.32;
+        addSeg(slideW, start + 0.2 + slideW / 2, leafRenderH, 0, mats.brushedMetal, 0.12, false);
+        addSeg(slideW, end - 0.2 - slideW / 2, leafRenderH, 0, mats.brushedMetal, 0.12, false);
+
         // Lift call panel next to door
-        const panelG = new THREE.BoxGeometry(0.55, 1.1, 0.22);
+        const panelG = new THREE.BoxGeometry(0.42, 0.85, 0.18);
         geos.push(panelG);
         const panel = new THREE.Mesh(panelG, mats.panelBox);
-        panel.position.set(end + 0.65, 2.3, wallSide === 'north' || wallSide === 'west' ? 0.35 : -0.35);
+        panel.position.set(end + 0.55, Math.min(1.55, height * 0.8), insideSign * 0.35);
         wg.add(panel);
+      } else {
+        // Blueprint floor swing arc
+        const arc = createSwingArcLines(p.width, p.isDouble, insideSign, mats.swingLine);
+        arc.position.set(center, 0, 0);
+        wg.add(arc);
+
+        if (p.width >= MAIN_DOOR_WIDTH - 0.5) {
+          // 4 glazed entrance door leaves (L1 North Main Front Doors)
+          const leafW = p.width / 4 - 0.18;
+          for (let k = 0; k < 4; k++) {
+            const lx = start + (k + 0.5) * (p.width / 4);
+            const leafGeo = new THREE.BoxGeometry(0.1, leafRenderH, leafW);
+            geos.push(leafGeo);
+            const leaf = new THREE.Mesh(leafGeo, mats.glassPanel);
+            leaf.position.set(lx, leafRenderH / 2, insideSign * leafW * 0.48);
+            leaf.rotation.y = (k % 2 === 0 ? 1 : -1) * 0.22;
+            wg.add(leaf);
+          }
+        } else if (p.isDouble) {
+          // Twin open architectural doors (wings, big shops, back halls)
+          const leafW = Math.min(2.6, (p.width - 0.4) / 2);
+          const leafMat = p.width >= 6.0 ? mats.glassPanel : mats.doorLeaf;
+          addDoorLeaf(start + 0.18, leafW, leafRenderH, 1, 0.95, leafMat);
+          addDoorLeaf(end - 0.18, leafW, leafRenderH, -1, 0.95, leafMat);
+        } else {
+          // Single hinged door swung open into room
+          const leafW = Math.max(0.8, p.width - 0.24);
+          addDoorLeaf(start + 0.16, leafW, leafRenderH, 1, 0.95, mats.doorLeaf);
+        }
       }
 
       cursor = end;
@@ -301,26 +405,18 @@ export function buildIsoRoomShell(
 
     if (cursor < length / 2 - 0.02) {
       const segW = length / 2 - cursor;
-      const cx = cursor + segW / 2;
-      addSeg(segW, cx, height, 0, mats.wallBody);
-      addSeg(segW, cx, 0.28, height, mats.wallCap);
+      addWallSpan(segW, cursor + segW / 2);
     }
 
-    // Subtle structural wall pilasters every 20 units on long empty halls (>= 80 units)
-    if (!isCutawayFront && length >= 80 && spec.kind !== 'roof') {
+    // Structural architectural wall pilasters every 20 units on tall halls (>= 40 units)
+    if (!isCutawayFront && length >= 40 && spec.kind !== 'roof') {
       for (let pos = -length / 2 + 20; pos < length / 2; pos += 20) {
         const blockedByDoor = sorted.some((p) => {
           const c = isNS ? p.x : p.z;
           return Math.abs(pos - c) < p.width / 2 + 1.5;
         });
         if (!blockedByDoor) {
-          const pilGeo = new THREE.BoxGeometry(1.1, height, wallThick + 0.35);
-          geos.push(pilGeo);
-          const pil = new THREE.Mesh(pilGeo, mats.wallBody);
-          pil.position.set(pos, height / 2, 0);
-          pil.castShadow = true;
-          pil.receiveShadow = true;
-          wg.add(pil);
+          addSeg(1.15, pos, height, 0, mats.wallBody, wallThick + 0.45, true);
         }
       }
     }
@@ -339,10 +435,21 @@ export function buildIsoRoomShell(
     group.add(wg);
   };
 
-  // Back walls (North & West) full architectural story height; Front walls (South & East) isometric cutaway
+  // Back walls (North & West) scaled to empty building ceiling height; Front walls (South & East) isometric cutaway
   const isSmallRoom = spec.kind === 'shop' || spec.kind === 'loft' || spec.kind === 'elevator';
-  const backH = spec.kind === 'roof' ? 2.4 : isSmallRoom ? 6.5 : 9.4;
-  const frontH = spec.kind === 'roof' ? 1.2 : 1.4;
+  const backH = spec.kind === 'roof' ? 2.0 : isSmallRoom ? 4.6 : 7.4;
+  const frontH = spec.kind === 'roof' ? 1.0 : 1.15;
+
+  // NW corner structural column on full-height shells
+  if (spec.kind !== 'roof') {
+    const colGeo = new THREE.BoxGeometry(1.1, backH + 0.24, 1.1);
+    geos.push(colGeo);
+    const col = new THREE.Mesh(colGeo, mats.wallBody);
+    col.position.set(-w / 2, (backH + 0.24) / 2, -d / 2);
+    col.castShadow = true;
+    col.receiveShadow = true;
+    group.add(col);
+  }
 
   // L1 has the 12-wide North Main Front Doors + welcome mat inside (directly per blueprint)
   const northPortals = spec.portals.filter((p) => p.wall === 'north');
@@ -416,8 +523,8 @@ export function buildIsoRoomShell(
   localMats.push(portalPadMatNormal, portalPadMatElev);
 
   for (const portal of spec.portals) {
-    const padW = Math.max(Math.max(SINGLE_DOOR_WIDTH, 2.2), Math.min(portal.width, 6.5));
-    const padD = 2.4;
+    const padW = Math.max(Math.max(SINGLE_DOOR_WIDTH, 2.0), Math.min(portal.width, 6.0));
+    const padD = 1.9;
     const isNS = portal.wall === 'north' || portal.wall === 'south';
     const padGeo = new THREE.BoxGeometry(isNS ? padW : padD, 0.08, isNS ? padD : padW);
     geos.push(padGeo);
@@ -427,7 +534,7 @@ export function buildIsoRoomShell(
       portal.isElevator ? portalPadMatElev : portalPadMatNormal,
     );
 
-    const inset = 1.45;
+    const inset = 1.15;
     const px =
       portal.wall === 'west'
         ? portal.x + inset

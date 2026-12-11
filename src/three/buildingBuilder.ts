@@ -113,6 +113,7 @@ function buildWallWithOpenings(
   openings: WallOpening[],
   mats: PromenadeMaterials,
   geometriesToDispose: THREE.BufferGeometry[],
+  addWindows = false,
 ): THREE.Group {
   const group = new THREE.Group();
   const sorted = [...openings].sort((a, b) => a.center - b.center);
@@ -138,16 +139,39 @@ function buildWallWithOpenings(
     group.add(mesh);
   };
 
+  const addSolidSpan = (segW: number, cx: number) => {
+    if (segW <= 0.02) return;
+    if (addWindows && segW >= 6.5) {
+      // Architectural sill, upper spandrel, recessed curtain-wall glazing, and vertical mullions
+      const sillH = 1.8;
+      const spandrelH = 1.9;
+      const glassH = WALL_HEIGHT - sillH - spandrelH;
+      addBox(segW, sillH, WALL_THICKNESS, cx, sillH / 2, 0, mats.wallBody);
+      addBox(segW, spandrelH, WALL_THICKNESS, cx, WALL_HEIGHT - spandrelH / 2, 0, mats.wallBody);
+      addBox(segW, 0.16, WALL_THICKNESS + 0.14, cx, sillH, 0, mats.doorFrame, false);
+      addBox(segW, 0.14, WALL_THICKNESS + 0.08, cx, sillH + glassH, 0, mats.doorFrame, false);
+      addBox(segW - 0.15, glassH - 0.2, 0.16, cx, sillH + glassH / 2, 0, mats.facadeGlass, false);
+
+      const bays = Math.max(1, Math.round(segW / 5));
+      const bayW = segW / bays;
+      const leftX = cx - segW / 2;
+      for (let b = 1; b < bays; b++) {
+        addBox(0.14, glassH, WALL_THICKNESS + 0.06, leftX + b * bayW, sillH + glassH / 2, 0, mats.doorFrame, false);
+      }
+    } else {
+      addBox(segW, WALL_HEIGHT, WALL_THICKNESS, cx, WALL_HEIGHT / 2, 0, mats.wallBody);
+    }
+    addBox(segW, CAP_HEIGHT, WALL_THICKNESS + 0.08, cx, WALL_HEIGHT + CAP_HEIGHT / 2, 0, mats.wallCap, false);
+  };
+
   for (const op of sorted) {
     const start = Math.max(-length / 2, op.center - op.width / 2);
     const end = Math.min(length / 2, op.center + op.width / 2);
 
-    // Solid segment before opening
+    // Solid or glazed segment before opening
     if (start > cursor + 0.02) {
       const segW = start - cursor;
-      const cx = cursor + segW / 2;
-      addBox(segW, WALL_HEIGHT, WALL_THICKNESS, cx, WALL_HEIGHT / 2, 0, mats.wallBody);
-      addBox(segW, CAP_HEIGHT, WALL_THICKNESS + 0.08, cx, WALL_HEIGHT + CAP_HEIGHT / 2, 0, mats.wallCap, false);
+      addSolidSpan(segW, cursor + segW / 2);
     }
 
     // Header lintel above opening
@@ -174,9 +198,10 @@ function buildWallWithOpenings(
       );
     }
 
-    // Door frame jambs
+    // Door frame jambs & lintel header bar
     addBox(0.16, op.height, WALL_THICKNESS + 0.14, start + 0.08, op.height / 2, 0, mats.doorFrame, false);
     addBox(0.16, op.height, WALL_THICKNESS + 0.14, end - 0.08, op.height / 2, 0, mats.doorFrame, false);
+    addBox(op.width, 0.16, WALL_THICKNESS + 0.14, op.center, op.height - 0.08, 0, mats.doorFrame, false);
 
     // Door leaves or blueprint swing arcs
     if (op.swing === 'in' || op.swing === 'out') {
@@ -210,9 +235,35 @@ function buildWallWithOpenings(
           leaf.rotation.y = (k % 2 === 0 ? 1 : -1) * 0.18;
           group.add(leaf);
         }
+      } else {
+        // Twin double door leaves (wings, back halls, big shops)
+        const leafW = Math.min(2.6, (op.width - 0.4) / 2);
+        const leafMat = op.width >= 6.0 ? mats.glassPanel : mats.doorLeaf;
+        const leafGeo = new THREE.BoxGeometry(leafW, op.height - 0.15, 0.1);
+        geometriesToDispose.push(leafGeo);
+
+        const leftPivot = new THREE.Group();
+        leftPivot.position.set(start + 0.18, 0, 0);
+        leftPivot.rotation.y = -dir * 0.85;
+        const lMesh = new THREE.Mesh(leafGeo, leafMat);
+        lMesh.position.set(leafW / 2, (op.height - 0.15) / 2, 0);
+        leftPivot.add(lMesh);
+        group.add(leftPivot);
+
+        const rightPivot = new THREE.Group();
+        rightPivot.position.set(end - 0.18, 0, 0);
+        rightPivot.rotation.y = dir * 0.85;
+        const rMesh = new THREE.Mesh(leafGeo, leafMat);
+        rMesh.position.set(-leafW / 2, (op.height - 0.15) / 2, 0);
+        rightPivot.add(rMesh);
+        group.add(rightPivot);
       }
     } else if (op.swing === 'sliding') {
-      // Lift call panel next to door
+      // Twin parted sliding lift doors + call panel next to door
+      const slideW = (op.width - 0.36) * 0.32;
+      addBox(slideW, op.height - 0.15, 0.12, start + 0.2 + slideW / 2, (op.height - 0.15) / 2, 0, mats.brushedMetal, false);
+      addBox(slideW, op.height - 0.15, 0.12, end - 0.2 - slideW / 2, (op.height - 0.15) / 2, 0, mats.brushedMetal, false);
+
       const panelGeo = new THREE.BoxGeometry(0.45, 1.0, 0.18);
       geometriesToDispose.push(panelGeo);
       const panel = new THREE.Mesh(panelGeo, mats.panelBox);
@@ -223,12 +274,20 @@ function buildWallWithOpenings(
     cursor = end;
   }
 
-  // Final solid segment
+  // Final solid/glazed segment
   if (cursor < length / 2 - 0.02) {
     const segW = length / 2 - cursor;
-    const cx = cursor + segW / 2;
-    addBox(segW, WALL_HEIGHT, WALL_THICKNESS, cx, WALL_HEIGHT / 2, 0, mats.wallBody);
-    addBox(segW, CAP_HEIGHT, WALL_THICKNESS + 0.08, cx, WALL_HEIGHT + CAP_HEIGHT / 2, 0, mats.wallCap, false);
+    addSolidSpan(segW, cursor + segW / 2);
+  }
+
+  // Structural architectural pilasters every 20 units on wide walls
+  if (addWindows && length >= 80) {
+    for (let pos = -length / 2 + 20; pos < length / 2; pos += 20) {
+      const blocked = sorted.some((op) => Math.abs(pos - op.center) < op.width / 2 + 1.5);
+      if (!blocked) {
+        addBox(1.1, WALL_HEIGHT, WALL_THICKNESS + 0.4, pos, WALL_HEIGHT / 2, 0, mats.wallBody);
+      }
+    }
   }
 
   return group;
@@ -460,9 +519,26 @@ export function buildPromenadeBuilding(mats: PromenadeMaterials): BuiltPromenade
         shopFloorMeshes[shop.id] = sFloor;
         shopGroup.add(sFloor);
 
-        // Outer 3 walls of empty shop room
+        // Outer 3 walls of empty shop room with storefront exterior windows
         const outerH = WALL_HEIGHT;
-        const buildSide = (w: number, d: number, x: number, z: number) => {
+        const buildSide = (w: number, d: number, x: number, z: number, glazed = false) => {
+          if (glazed) {
+            const sillH = 1.8;
+            const headH = 1.9;
+            const winH = outerH - sillH - headH;
+            const sg1 = new THREE.BoxGeometry(w, sillH, d);
+            const sg2 = new THREE.BoxGeometry(w, headH, d);
+            const wg1 = new THREE.BoxGeometry(Math.max(0.14, w - 0.4), winH, Math.max(0.14, d - 0.4));
+            geometries.push(sg1, sg2, wg1);
+            const m1 = new THREE.Mesh(sg1, mats.wallBody);
+            m1.position.set(x, sillH / 2, z);
+            const m2 = new THREE.Mesh(sg2, mats.wallBody);
+            m2.position.set(x, outerH - headH / 2, z);
+            const mw = new THREE.Mesh(wg1, mats.facadeGlass);
+            mw.position.set(x, sillH + winH / 2, z);
+            shopGroup.add(m1, m2, mw);
+            return;
+          }
           const g = new THREE.BoxGeometry(w, outerH, d);
           geometries.push(g);
           const m = new THREE.Mesh(g, mats.wallBody);
@@ -478,19 +554,19 @@ export function buildPromenadeBuilding(mats: PromenadeMaterials): BuiltPromenade
         };
 
         if (shop.wall === 'north') {
-          buildSide(boxW, 0.35, 0, -boxD / 2);
+          buildSide(boxW, 0.35, 0, -boxD / 2, true);
           buildSide(0.35, boxD, -boxW / 2, 0);
           buildSide(0.35, boxD, boxW / 2, 0);
         } else if (shop.wall === 'south') {
-          buildSide(boxW, 0.35, 0, boxD / 2);
+          buildSide(boxW, 0.35, 0, boxD / 2, true);
           buildSide(0.35, boxD, -boxW / 2, 0);
           buildSide(0.35, boxD, boxW / 2, 0);
         } else if (shop.wall === 'west') {
-          buildSide(0.35, boxD, -boxW / 2, 0);
+          buildSide(0.35, boxD, -boxW / 2, 0, true);
           buildSide(boxW, 0.35, 0, -boxD / 2);
           buildSide(boxW, 0.35, 0, boxD / 2);
         } else {
-          buildSide(0.35, boxD, boxW / 2, 0);
+          buildSide(0.35, boxD, boxW / 2, 0, true);
           buildSide(boxW, 0.35, 0, -boxD / 2);
           buildSide(boxW, 0.35, 0, boxD / 2);
         }
@@ -505,17 +581,18 @@ export function buildPromenadeBuilding(mats: PromenadeMaterials): BuiltPromenade
         height: SINGLE_DOOR_HEIGHT,
         swing: 'sliding',
       }));
-      const southWall = buildWallWithOpenings(120, southOpenings, mats, geometries);
+      const southWall = buildWallWithOpenings(120, southOpenings, mats, geometries, true);
       southWall.position.set(0, 0, 40);
       fg.add(southWall);
 
       if (floor.id === 'L1') {
-        // L1 North wall: 12-wide dead-centre main front doors + interior mat
+        // L1 North wall: 12-wide dead-centre main front doors + architectural curtain glazing + interior mat
         const northWall = buildWallWithOpenings(
           120,
           [{ center: 0, width: MAIN_DOOR_WIDTH, height: 5.0, swing: 'double-in' }],
           mats,
           geometries,
+          true,
         );
         northWall.position.set(0, 0, -40);
         fg.add(northWall);
@@ -579,12 +656,12 @@ export function buildPromenadeBuilding(mats: PromenadeMaterials): BuiltPromenade
         wg.add(wSlab);
 
         if (wing.kind === 'wing' && (wing.side === 'west' || wing.side === 'east')) {
-          // North & South walls (140 wide)
-          const nWall = buildWallWithOpenings(wing.width, [], mats, geometries);
+          // North & South exterior facade walls (140 wide) with window bays & pilasters
+          const nWall = buildWallWithOpenings(wing.width, [], mats, geometries, true);
           nWall.position.set(0, 0, -40);
           wg.add(nWall);
 
-          const sWall = buildWallWithOpenings(wing.width, [], mats, geometries);
+          const sWall = buildWallWithOpenings(wing.width, [], mats, geometries, true);
           sWall.position.set(0, 0, 40);
           wg.add(sWall);
 
@@ -599,27 +676,27 @@ export function buildPromenadeBuilding(mats: PromenadeMaterials): BuiltPromenade
           outerWall.position.set(wing.side === 'west' ? -70 : 70, 0, 0);
           wg.add(outerWall);
         } else if (wing.kind === 'wing' && wing.side === 'north') {
-          // North Wing L2: North, West, East outer walls (south shares L2 wall)
-          const nWall = buildWallWithOpenings(120, [], mats, geometries);
+          // North Wing L2: North, West, East glazed exterior walls
+          const nWall = buildWallWithOpenings(120, [], mats, geometries, true);
           nWall.position.set(0, 0, -40);
           wg.add(nWall);
 
-          const wWall = buildWallWithOpenings(80, [], mats, geometries);
+          const wWall = buildWallWithOpenings(80, [], mats, geometries, true);
           wWall.rotation.y = Math.PI / 2;
           wWall.position.set(-60, 0, 0);
           wg.add(wWall);
 
-          const eWall = buildWallWithOpenings(80, [], mats, geometries);
+          const eWall = buildWallWithOpenings(80, [], mats, geometries, true);
           eWall.rotation.y = Math.PI / 2;
           eWall.position.set(60, 0, 0);
           wg.add(eWall);
         } else if (wing.kind === 'back-hall') {
-          // North & South short walls (20 wide)
-          const nWall = buildWallWithOpenings(20, [], mats, geometries);
+          // North & South short walls (20 wide) with glazed end windows
+          const nWall = buildWallWithOpenings(20, [], mats, geometries, true);
           nWall.position.set(0, 0, -40);
           wg.add(nWall);
 
-          const sWall = buildWallWithOpenings(20, [], mats, geometries);
+          const sWall = buildWallWithOpenings(20, [], mats, geometries, true);
           sWall.position.set(0, 0, 40);
           wg.add(sWall);
 
@@ -629,6 +706,7 @@ export function buildPromenadeBuilding(mats: PromenadeMaterials): BuiltPromenade
             [{ center: 0, width: DOUBLE_DOOR_WIDTH, height: SINGLE_DOOR_HEIGHT, swing: 'sliding' }],
             mats,
             geometries,
+            true,
           );
           liftWall.rotation.y = Math.PI / 2;
           liftWall.position.set(wing.side === 'west' ? -10 : 10, 0, 0);
@@ -645,7 +723,7 @@ export function buildPromenadeBuilding(mats: PromenadeMaterials): BuiltPromenade
         height: SINGLE_DOOR_HEIGHT,
         swing: 'sliding',
       }));
-      const southWall = buildWallWithOpenings(80, southOpenings, mats, geometries);
+      const southWall = buildWallWithOpenings(80, southOpenings, mats, geometries, true);
       southWall.position.set(0, 0, 40);
       fg.add(southWall);
 
@@ -655,7 +733,7 @@ export function buildPromenadeBuilding(mats: PromenadeMaterials): BuiltPromenade
         height: SINGLE_DOOR_HEIGHT,
         swing: 'sliding',
       }));
-      const northWall = buildWallWithOpenings(80, northOpenings, mats, geometries);
+      const northWall = buildWallWithOpenings(80, northOpenings, mats, geometries, true);
       northWall.position.set(0, 0, -40);
       fg.add(northWall);
 
@@ -686,7 +764,7 @@ export function buildPromenadeBuilding(mats: PromenadeMaterials): BuiltPromenade
       eastWall.position.set(40, 0, 0);
       fg.add(eastWall);
 
-      // 20 Loft Room 8 x 10 enclosures per floor
+      // 20 Loft Room 8 x 10 enclosures per floor with exterior windows
       for (const loft of floorLofts) {
         const lg = new THREE.Group();
         lg.position.set(loft.roomCenterX, 0, loft.roomCenterZ);
@@ -704,18 +782,34 @@ export function buildPromenadeBuilding(mats: PromenadeMaterials): BuiltPromenade
         loftFloorMeshes[loft.id] = lSlab;
         lg.add(lSlab);
 
-        // Empty loft partition walls (full story height)
+        // Empty loft outer glazed facade wall (full story height)
         const lh = WALL_HEIGHT;
-        const outerGeo = new THREE.BoxGeometry(0.3, lh, loft.width);
-        geometries.push(outerGeo);
-        const outerWall = new THREE.Mesh(outerGeo, mats.wallBody);
-        outerWall.position.set(loft.wall === 'west' ? -loft.depth / 2 : loft.depth / 2, lh / 2, 0);
+        const ox = loft.wall === 'west' ? -loft.depth / 2 : loft.depth / 2;
+        const sillH = 1.8;
+        const headH = 1.9;
+        const winH = lh - sillH - headH;
+
+        const sillGeo = new THREE.BoxGeometry(0.32, sillH, loft.width);
+        const headGeo = new THREE.BoxGeometry(0.32, headH, loft.width);
+        const winGeo = new THREE.BoxGeometry(0.14, winH, loft.width - 0.6);
+        const mulGeo = new THREE.BoxGeometry(0.36, winH, 0.14);
+        geometries.push(sillGeo, headGeo, winGeo, mulGeo);
+
+        const sillM = new THREE.Mesh(sillGeo, mats.wallBody);
+        sillM.position.set(ox, sillH / 2, 0);
+        const headM = new THREE.Mesh(headGeo, mats.wallBody);
+        headM.position.set(ox, lh - headH / 2, 0);
+        const winM = new THREE.Mesh(winGeo, mats.facadeGlass);
+        winM.position.set(ox, sillH + winH / 2, 0);
+        const mulM = new THREE.Mesh(mulGeo, mats.doorFrame);
+        mulM.position.set(ox, sillH + winH / 2, 0);
+
         registerRaycast(
-          outerWall,
+          sillM,
           { kind: 'loft', loftId: loft.id, floorId: loft.floorId, label: `${loft.id} · Loft Room (Cap 12)` },
           raycastTargets,
         );
-        lg.add(outerWall);
+        lg.add(sillM, headM, winM, mulM);
 
         const partGeo = new THREE.BoxGeometry(loft.depth, lh, 0.25);
         geometries.push(partGeo);
