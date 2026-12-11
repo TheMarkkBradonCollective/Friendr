@@ -37,6 +37,29 @@ export type OutfitStyleId = 'atelier' | 'blazer' | 'lounge' | 'trench' | 'street
 export type AccessoryId = 'none' | 'beret' | 'shades' | 'tote' | 'headband';
 export type ShoeStyleId = 'heels' | 'boots' | 'sneakers';
 
+export type AgeTier = 'Minor' | 'Verified 18+' | 'Verified 21+' | 'Unverified';
+export type RoomStatusBadge = 'VACANCIES' | 'OCCUPIED' | 'LOCKED' | 'AVAILABLE';
+export type RoomTemplateId =
+  | 'studio'
+  | 'one-bedroom'
+  | 'two-bedroom'
+  | 'residence'
+  | 'penthouse';
+
+export interface SavedOutfitRecord {
+  id: string;
+  name: string;
+  loadout: Omit<AvatarLoadout, 'displayName' | 'handle'>;
+  createdAt: number;
+}
+
+export interface RoomTemplateDef {
+  id: RoomTemplateId;
+  label: string;
+  subtitle: string;
+  items: { catalogId: string; x: number; z: number; rotationDeg: number; customColor?: string }[];
+}
+
 export interface AvatarLoadout {
   displayName: string;
   handle: string;
@@ -173,6 +196,7 @@ export interface PlacedFurnitureItem {
   x: number;
   z: number;
   rotationDeg: number; // 0, 90, 180, 270
+  customColor?: string;
 }
 
 export interface RoomPermissionState {
@@ -180,6 +204,19 @@ export interface RoomPermissionState {
   ownerName: string;
   accessMode: RoomAccessMode;
   allowlist: string[];
+}
+
+export type AvatarEmoteId = 'wave' | 'dance' | 'cheer' | 'clap' | 'bow' | 'spin';
+
+export interface DoorTransitEvent {
+  peerId: string;
+  roomId: string;
+  portalId: string;
+  phase: 'exiting' | 'entering';
+  wall: 'north' | 'south' | 'west' | 'east';
+  doorX: number;
+  doorZ: number;
+  timestamp: number;
 }
 
 export interface PeerAvatarState {
@@ -192,6 +229,8 @@ export interface PeerAvatarState {
   yaw: number;
   isMoving: boolean;
   isSitting?: boolean;
+  activeEmote?: AvatarEmoteId | null;
+  emoteStartedAt?: number;
   isTalking: boolean;
   voiceRange: VoiceRangeMode;
   loadout: AvatarLoadout;
@@ -205,6 +244,7 @@ export interface PeerAvatarState {
   verified: boolean;
   lastMessage?: string;
   lastMessageAt?: number;
+  doorTransit?: DoorTransitEvent;
   updatedAt: number;
 }
 
@@ -417,6 +457,102 @@ export const DEFAULT_LOADOUT: AvatarLoadout = {
   shoeColor: '#232730',
   accessory: 'tote',
 };
+
+export const FURNITURE_RECOLOR_SWATCHES = [
+  { id: 'pink', label: 'Blossom Pink', hex: '#F28FB1' },
+  { id: 'purple', label: 'Iris Purple', hex: '#9D7CF4' },
+  { id: 'blue', label: 'Sky Blue', hex: '#7ED0F5' },
+  { id: 'ivory', label: 'Warm Ivory', hex: '#F6F4EE' },
+  { id: 'obsidian', label: 'Obsidian', hex: '#262B34' },
+  { id: 'sage', label: 'Studio Sage', hex: '#4B8B66' },
+  { id: 'amber', label: 'Honey Brass', hex: '#D9A74A' },
+  { id: 'terracotta', label: 'Brick Rose', hex: '#C6675D' },
+];
+
+export const ROOM_TEMPLATES: RoomTemplateDef[] = [
+  {
+    id: 'studio',
+    label: 'Studio',
+    subtitle: 'Open minimal loft layout',
+    items: [
+      { catalogId: 'woven-rug', x: 0, z: -1, rotationDeg: 0, customColor: '#F28FB1' },
+      { catalogId: 'boucle-sofa', x: 0, z: -3, rotationDeg: 0, customColor: '#F28FB1' },
+      { catalogId: 'glass-coffee-table', x: 0, z: -1, rotationDeg: 0 },
+      { catalogId: 'floor-lamp', x: -2.5, z: -3.5, rotationDeg: 0 },
+    ],
+  },
+  {
+    id: 'one-bedroom',
+    label: 'One-Bedroom',
+    subtitle: 'Cozy lounge & dressing corner',
+    items: [
+      { catalogId: 'woven-rug', x: 0, z: -1.5, rotationDeg: 0, customColor: '#7ED0F5' },
+      { catalogId: 'boucle-sofa', x: -1, z: -3, rotationDeg: 0, customColor: '#7ED0F5' },
+      { catalogId: 'accent-chair', x: 2, z: -1.5, rotationDeg: 270, customColor: '#9D7CF4' },
+      { catalogId: 'vanity-mirror', x: 2.5, z: -3.5, rotationDeg: 0 },
+      { catalogId: 'monstera-planter', x: -2.5, z: 2.5, rotationDeg: 0 },
+    ],
+  },
+  {
+    id: 'two-bedroom',
+    label: 'Two-Bedroom',
+    subtitle: 'Dual seating & gallery balance',
+    items: [
+      { catalogId: 'woven-rug', x: 0, z: -0.5, rotationDeg: 0, customColor: '#9D7CF4' },
+      { catalogId: 'boucle-sofa', x: 0, z: -3, rotationDeg: 0, customColor: '#9D7CF4' },
+      { catalogId: 'accent-chair', x: -2.2, z: 0, rotationDeg: 90, customColor: '#F28FB1' },
+      { catalogId: 'accent-chair', x: 2.2, z: 0, rotationDeg: 270, customColor: '#7ED0F5' },
+      { catalogId: 'glass-coffee-table', x: 0, z: -0.5, rotationDeg: 0 },
+      { catalogId: 'floor-lamp', x: 2.5, z: -3.5, rotationDeg: 0 },
+    ],
+  },
+  {
+    id: 'residence',
+    label: 'Larger Residence',
+    subtitle: 'Hosted social parlor & sound suite',
+    items: [
+      { catalogId: 'woven-rug', x: 0, z: -1, rotationDeg: 0, customColor: '#D9A74A' },
+      { catalogId: 'boucle-sofa', x: 0, z: -3, rotationDeg: 0, customColor: '#F6F4EE' },
+      { catalogId: 'glass-coffee-table', x: 0, z: -1, rotationDeg: 0 },
+      { catalogId: 'audio-console', x: -2.4, z: -1, rotationDeg: 90, customColor: '#9D7CF4' },
+      { catalogId: 'vanity-mirror', x: 2.5, z: -3, rotationDeg: 0 },
+      { catalogId: 'monstera-planter', x: -2.5, z: -3.5, rotationDeg: 0 },
+      { catalogId: 'floor-lamp', x: 2.5, z: 2, rotationDeg: 0 },
+    ],
+  },
+  {
+    id: 'penthouse',
+    label: 'Penthouse',
+    subtitle: 'Full Promenade signature residence',
+    items: [
+      { catalogId: 'woven-rug', x: 0, z: -1, rotationDeg: 0, customColor: '#262B34' },
+      { catalogId: 'boucle-sofa', x: 0, z: -3, rotationDeg: 0, customColor: '#F28FB1' },
+      { catalogId: 'glass-coffee-table', x: 0, z: -1, rotationDeg: 0 },
+      { catalogId: 'accent-chair', x: 2.2, z: -0.5, rotationDeg: 270, customColor: '#7ED0F5' },
+      { catalogId: 'audio-console', x: -2.4, z: -0.5, rotationDeg: 90, customColor: '#F28FB1' },
+      { catalogId: 'vanity-mirror', x: 2.5, z: -3.5, rotationDeg: 0 },
+      { catalogId: 'monstera-planter', x: -2.5, z: -3.5, rotationDeg: 0 },
+      { catalogId: 'floor-lamp', x: -2.5, z: 2.5, rotationDeg: 0 },
+    ],
+  },
+];
+
+export function computeAgeTier(
+  dob?: string,
+  isGuest?: boolean,
+  emailVerified?: boolean,
+): AgeTier {
+  if (isGuest || !dob || !emailVerified) return 'Unverified';
+  const birth = new Date(dob);
+  if (Number.isNaN(birth.getTime())) return 'Unverified';
+  const now = new Date();
+  let age = now.getFullYear() - birth.getFullYear();
+  const m = now.getMonth() - birth.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < birth.getDate())) age -= 1;
+  if (age < 18) return 'Minor';
+  if (age < 21) return 'Verified 18+';
+  return 'Verified 21+';
+}
 
 export function formatOccupancy00(current: number, capacity: number): string {
   const curStr = String(Math.max(0, current)).padStart(2, '0');

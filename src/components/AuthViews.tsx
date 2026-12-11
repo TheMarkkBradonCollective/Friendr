@@ -61,6 +61,8 @@ const STARTER_GUEST_LOOKS: { id: string; label: string; loadout: Partial<AvatarL
 
 interface AuthViewsProps {
   screen: Extract<AppScreen, 'welcome' | 'signin' | 'signup' | 'guest'>;
+  isUpgradingGuest?: boolean;
+  onCancelUpgrade?: () => void;
   onNavigate: (next: AppScreen) => void;
   onOpenSettings: () => void;
   checkUsernameAvailable: (username: string) => boolean;
@@ -76,6 +78,8 @@ interface AuthViewsProps {
 
 export const AuthViews: React.FC<AuthViewsProps> = ({
   screen,
+  isUpgradingGuest = false,
+  onCancelUpgrade,
   onNavigate,
   onOpenSettings,
   checkUsernameAvailable,
@@ -196,7 +200,10 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
         return;
       }
       setSuState('verified');
-      window.setTimeout(() => onNavigate('character-create'), 650);
+      window.setTimeout(
+        () => onNavigate(isUpgradingGuest ? 'dashboard' : 'character-create'),
+        650,
+      );
     }, 450);
   };
 
@@ -532,19 +539,29 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
             <div className="flex items-center justify-between">
               <button
                 type="button"
-                onClick={() => onNavigate('welcome')}
+                onClick={() => {
+                  if (isUpgradingGuest && onCancelUpgrade) {
+                    onCancelUpgrade();
+                  } else {
+                    onNavigate('welcome');
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-[#525864] hover:text-[#181A1F] cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back</span>
+                <span>{isUpgradingGuest ? 'Back to Dashboard' : 'Back'}</span>
               </button>
               <FriendrLogo size="sm" showWordmark={false} />
             </div>
 
             <div>
-              <h1 className="font-display text-2xl font-bold text-[#181A1F]">Create Account</h1>
+              <h1 className="font-display text-2xl font-bold text-[#181A1F]">
+                {isUpgradingGuest ? 'Upgrade Guest Account' : 'Create Account'}
+              </h1>
               <p className="mt-1 text-xs text-[#68707D]">
-                Claim your unique handle, verify your email, and style your 3D avatar.
+                {isUpgradingGuest
+                  ? 'Convert your guest session into a permanent account. Your current loft, placed furniture, character, and balances will be saved.'
+                  : 'Claim your unique handle, verify your email, and style your 3D avatar.'}
               </p>
             </div>
 

@@ -14,7 +14,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { AppSettingsState, PeerAvatarState, VoiceRangeMode } from '../data/friendrTypes';
+import { AgeTier, AppSettingsState, PeerAvatarState, VoiceRangeMode } from '../data/friendrTypes';
 
 type SettingsSectionId =
   | 'account'
@@ -35,6 +35,7 @@ interface SettingsPanelProps {
   handle: string;
   email: string;
   isGuest: boolean;
+  ageTier?: AgeTier;
   blockedIds: string[];
   allPeers: PeerAvatarState[];
   settings: AppSettingsState;
@@ -65,6 +66,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   handle,
   email,
   isGuest,
+  ageTier = 'Unverified',
   blockedIds,
   allPeers,
   settings,
@@ -152,7 +154,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
         {section === 'account' && (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="p-3.5 rounded-xl bg-[#FAFAF7] border border-[#181A1F]/10">
                 <p className="text-[#68707D]">Display Name</p>
                 <p className="mt-0.5 font-semibold text-[#181A1F]">{username}</p>
@@ -162,6 +164,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 <p className="mt-0.5 font-semibold text-[#181A1F]">
                   {isGuest ? 'Temporary Guest' : 'Full Friendr Account'}
                 </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#FAFAF7] border border-[#181A1F]/10">
+                <p className="text-[#68707D]">Age &amp; Safety Tier</p>
+                <p className="mt-0.5 font-semibold text-[#181A1F]">{ageTier}</p>
               </div>
             </div>
 
@@ -215,6 +221,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
         {section === 'privacy' && (
           <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-[#FAFAF7] border border-[#181A1F]/10 text-xs text-[#525864]">
+              <span className="font-semibold text-[#181A1F]">Safety Tier: {ageTier}.</span>{' '}
+              {ageTier === 'Verified 21+'
+                ? 'Full access to all social venues including the Level 2 North Wing 21+ VIP Entertainment Lounge.'
+                : 'Age-appropriate defaults apply. Level 2 North Wing (21+ VIP Lounge) requires Verified 21+ status.'}
+            </div>
             {toggleRow(
               'Public Profile Visibility',
               'Allow other residents to inspect your full profile and achievements.',

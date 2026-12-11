@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { RotateCw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Bookmark, RotateCw, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   AccessoryId,
   AvatarLoadout,
@@ -11,6 +11,7 @@ import {
   OUTFIT_COLOR_SWATCHES,
   OutfitStyleId,
   SKIN_TONE_SWATCHES,
+  SavedOutfitRecord,
   ShoeStyleId,
 } from '../data/friendrTypes';
 import { FashionDollRig, createFashionDollAvatar } from '../three/fashionDollBuilder';
@@ -20,11 +21,15 @@ import { FriendrLogo } from './FriendrLogo';
 interface WardrobeModalProps {
   mode?: 'modal' | 'page';
   loadout: AvatarLoadout;
+  savedOutfits?: SavedOutfitRecord[];
   onUpdateLoadout: (patch: Partial<AvatarLoadout>) => void;
+  onSaveOutfit?: (name: string) => void;
+  onApplySavedOutfit?: (id: string) => void;
+  onDeleteSavedOutfit?: (id: string) => void;
   onClose: () => void;
 }
 
-type CategoryTab = 'identity' | 'skin' | 'hair' | 'clothing' | 'accessories';
+type CategoryTab = 'identity' | 'skin' | 'hair' | 'clothing' | 'accessories' | 'saved';
 
 const CHARACTER_PRESETS: { id: string; label: string; swatch: string; patch: Partial<AvatarLoadout> }[] = [
   {
@@ -147,7 +152,11 @@ const ACCESSORY_OPTIONS: { id: AccessoryId; label: string }[] = [
 export const WardrobeModal: React.FC<WardrobeModalProps> = ({
   mode = 'modal',
   loadout,
+  savedOutfits = [],
   onUpdateLoadout,
+  onSaveOutfit,
+  onApplySavedOutfit,
+  onDeleteSavedOutfit,
   onClose,
 }) => {
   const previewMountRef = useRef<HTMLDivElement | null>(null);
@@ -161,6 +170,7 @@ export const WardrobeModal: React.FC<WardrobeModalProps> = ({
   const [activeCategory, setActiveCategory] = useState<CategoryTab>('identity');
   const [zoomDistance, setZoomDistance] = useState<number>(4.1);
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
+  const [outfitName, setOutfitName] = useState<string>('');
 
   useEffect(() => {
     const el = previewMountRef.current;
@@ -409,6 +419,7 @@ export const WardrobeModal: React.FC<WardrobeModalProps> = ({
                 ['hair', 'Hair'],
                 ['clothing', 'Clothing'],
                 ['accessories', 'Shoes & Extras'],
+                ...(onSaveOutfit ? ([['saved', `Saved (${savedOutfits.length})`]] as [CategoryTab, string][]) : []),
               ] as [CategoryTab, string][]
             ).map(([id, label]) => (
               <button
@@ -665,6 +676,92 @@ export const WardrobeModal: React.FC<WardrobeModalProps> = ({
                     ))}
                   </div>
                 </div>
+              </div>
+            )}
+
+            {activeCategory === 'saved' && onSaveOutfit && (
+              <div className="space-y-4">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    onSaveOutfit(outfitName.trim() || `Look ${savedOutfits.length + 1}`);
+                    setOutfitName('');
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    type="text"
+                    maxLength={28}
+                    value={outfitName}
+                    onChange={(e) => setOutfitName(e.target.value)}
+                    placeholder="Name this outfit (e.g. Rooftop Gala)"
+                    className="flex-1 min-h-[42px] px-3 py-2 text-xs bg-[#FAFAF7] border border-[#181A1F]/14 rounded-lg focus:outline-none focus:border-[#9D7CF4]"
+                  />
+                  <button
+                    type="submit"
+                    className="min-h-[42px] px-4 py-2 text-xs font-semibold text-white bg-[#181A1F] hover:bg-[#2B303A] rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Bookmark className="w-3.5 h-3.5" />
+                    <span>Save Look</span>
+                  </button>
+                </form>
+
+                {savedOutfits.length === 0 ? (
+                  <p className="text-xs text-[#68707D] py-4">
+                    No saved outfits yet. Style your character and save looks here for instant wardrobe swaps.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {savedOutfits.map((rec) => (
+                      <div
+                        key={rec.id}
+                        className="p-3 rounded-xl border border-[#181A1F]/10 bg-[#FAFAF7] flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="flex items-center -space-x-1 shrink-0">
+                            <span
+                              className="w-5 h-5 rounded-full border border-white"
+                              style={{ backgroundColor: rec.loadout.topColor }}
+                            />
+                            <span
+                              className="w-5 h-5 rounded-full border border-white"
+                              style={{ backgroundColor: rec.loadout.accentColor }}
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-[#181A1F] truncate">
+                              {rec.name}
+                            </p>
+                            <p className="text-[11px] font-mono text-[#68707D] capitalize">
+                              {rec.loadout.outfitStyle} · {rec.loadout.hairStyle}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onApplySavedOutfit && (
+                            <button
+                              type="button"
+                              onClick={() => onApplySavedOutfit(rec.id)}
+                              className="px-3 py-1.5 text-xs font-semibold text-white bg-[#181A1F] rounded-lg cursor-pointer"
+                            >
+                              Wear
+                            </button>
+                          )}
+                          {onDeleteSavedOutfit && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteSavedOutfit(rec.id)}
+                              aria-label={`Delete ${rec.name}`}
+                              className="p-1.5 rounded-lg bg-[#FCE8EF] text-[#B63D69] cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>

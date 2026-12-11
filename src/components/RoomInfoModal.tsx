@@ -3,6 +3,7 @@ import { DoorClosed, Lock, Users, X } from 'lucide-react';
 import {
   RoomAccessMode,
   RoomPermissionState,
+  RoomStatusBadge,
   formatOccupancy00,
 } from '../data/friendrTypes';
 import { RoomPortal, RoomShellSpec } from '../data/roomShells';
@@ -11,6 +12,8 @@ interface RoomInfoModalProps {
   room: RoomShellSpec;
   occupancy: number;
   permission?: RoomPermissionState;
+  freeRoomsCount?: number;
+  occupiedRoomsCount?: number;
   isOwner: boolean;
   isGuest: boolean;
   onSetAccessMode: (roomId: string, mode: RoomAccessMode) => void;
@@ -22,6 +25,8 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({
   room,
   occupancy,
   permission,
+  freeRoomsCount,
+  occupiedRoomsCount,
   isOwner,
   isGuest,
   onSetAccessMode,
@@ -29,6 +34,23 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({
   onClose,
 }) => {
   const accessMode: RoomAccessMode = permission?.accessMode || 'open';
+  const statusBadge: RoomStatusBadge =
+    room.kind === 'loft'
+      ? accessMode === 'locked'
+        ? 'LOCKED'
+        : permission?.ownerId
+          ? 'OCCUPIED'
+          : 'AVAILABLE'
+      : occupancy >= room.capacity
+        ? 'OCCUPIED'
+        : 'VACANCIES';
+
+  const statusTone =
+    statusBadge === 'LOCKED'
+      ? 'text-[#B63D69]'
+      : statusBadge === 'OCCUPIED'
+        ? 'text-[#6242BA]'
+        : 'text-[#2BA866]';
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
@@ -43,6 +65,7 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({
                   : room.kind === 'elevator'
                     ? 'Shared Elevator Car'
                     : 'Promenade Location'}
+              <span className={`ml-2 font-semibold ${statusTone}`}>· {statusBadge}</span>
             </p>
             <h2 className="font-display text-xl font-bold text-[#181A1F]">{room.title}</h2>
             <p className="text-xs text-[#68707D]">{room.subtitle}</p>
@@ -65,9 +88,9 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({
             </p>
           </div>
           <div className="p-3 rounded-xl bg-[#FAFAF7] border border-[#181A1F]/10">
-            <p className="text-[10px] font-mono text-[#68707D]">CAPACITY</p>
-            <p className="mt-1 font-mono text-base font-bold text-[#181A1F] tabular-nums">
-              {room.capacity}
+            <p className="text-[10px] font-mono text-[#68707D]">STATUS</p>
+            <p className={`mt-1 font-mono text-xs font-bold ${statusTone}`}>
+              {statusBadge}
             </p>
           </div>
           <div className="p-3 rounded-xl bg-[#FAFAF7] border border-[#181A1F]/10">
@@ -82,9 +105,14 @@ export const RoomInfoModal: React.FC<RoomInfoModalProps> = ({
           </p>
           <p className="text-[#525864]">
             {room.kind === 'loft'
-              ? 'Server-assigned Level 3+ residential suite. Starts empty until customized by its resident.'
+              ? 'Server-assigned Level 3–9 residential room (140 total). Released when you leave so another resident can move in.'
               : 'Networked Promenade venue with real-time presence, chat, and proximity voice.'}
           </p>
+          {typeof freeRoomsCount === 'number' && typeof occupiedRoomsCount === 'number' && (
+            <p className="text-[11px] font-mono text-[#68707D] pt-0.5">
+              Building Lofts: {freeRoomsCount} AVAILABLE · {occupiedRoomsCount} OCCUPIED / 140
+            </p>
+          )}
         </div>
 
         {isOwner && room.kind === 'loft' && (

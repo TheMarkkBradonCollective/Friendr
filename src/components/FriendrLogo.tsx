@@ -23,7 +23,7 @@ export const FriendrLogo: React.FC<FriendrLogoProps> = ({
       </span>
       {showWordmark && (
         <span className={`font-display font-bold tracking-tight text-[#181A1F] ${textSize}`}>
-          Friendr
+          friendr
         </span>
       )}
     </span>

@@ -2,24 +2,31 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ACHIEVEMENTS_CATALOG,
   ActivityLogEntry,
+  AgeTier,
   AppNotification,
   AppSettingsState,
   AuthAccountRecord,
+  AvatarEmoteId,
   AvatarLoadout,
   DEFAULT_LOADOUT,
   DEFAULT_SETTINGS,
   DirectMessage,
+  DoorTransitEvent,
   ElevatorTransitState,
   FriendRequestRecord,
   ModerationReport,
   PeerAvatarState,
   PlacedFurnitureItem,
   PlayerProgression,
+  ROOM_TEMPLATES,
   RoomAccessMode,
   RoomChatMessage,
   RoomPermissionState,
+  RoomTemplateId,
+  SavedOutfitRecord,
   VoiceRangeMode,
   WalletTransaction,
+  computeAgeTier,
 } from '../data/friendrTypes';
 import { FURNITURE_BY_ID } from '../data/furnitureCatalog';
 import { ELEVATORS, FLOOR_ORDER, FloorId, LOFT_ROOMS } from '../data/promenadeSpec';
@@ -36,6 +43,7 @@ export interface ActiveSessionAuth {
   accountId: string;
   isGuest: boolean;
   email: string;
+  dob?: string;
   emailVerified: boolean;
   authenticated: boolean;
 }
@@ -51,6 +59,9 @@ interface ClientProfileSnapshot {
   bio: string;
   progression: PlayerProgression;
   assignedLoftId: string | null;
+  savedLoftLayout: PlacedFurnitureItem[];
+  savedRoomTemplate: RoomTemplateId | null;
+  savedOutfits: SavedOutfitRecord[];
   ownedFurnitureIds: string[];
   friends: string[];
   friendRequests: FriendRequestRecord[];
@@ -62,7 +73,7 @@ interface ClientProfileSnapshot {
   activityLogs: ActivityLogEntry[];
   reports: ModerationReport[];
   settings: AppSettingsState;
-  lastLocation?: { roomId: string; x: number; z: number };
+  lastLocation?: { roomId: string; floorId?: FloorId; x: number; z: number };
 }
 
 function getOrCreateTabId(): string {
@@ -149,8 +160,10 @@ function createInitialClientProfile(
   displayName?: string,
   handle?: string,
   isGuest = false,
+  ageTier: AgeTier = isGuest ? 'Unverified' : 'Verified 18+',
 ): ClientProfileSnapshot {
   const shortTag = sessionId.slice(-4).toUpperCase();
+  const restrictive = ageTier === 'Unverified' || ageTier === 'Minor';
   return {
     loadout: {
       ...DEFAULT_LOADOUT,
@@ -170,6 +183,9 @@ function createInitialClientProfile(
       lastStreakClaimDate: '',
     },
     assignedLoftId: null,
+    savedLoftLayout: [],
+    savedRoomTemplate: null,
+    savedOutfits: [],
     ownedFurnitureIds: [],
     friends: [],
     friendRequests: [],
@@ -205,7 +221,14 @@ function createInitialClientProfile(
       },
     ],
     reports: [],
-    settings: DEFAULT_SETTINGS,
+    settings: {
+      ...DEFAULT_SETTINGS,
+      privacy: {
+        ...DEFAULT_SETTINGS.privacy,
+        allowDmsFrom: restrictive ? 'friends' : DEFAULT_SETTINGS.privacy.allowDmsFrom,
+        allowRoomJoin: restrictive ? 'friends' : DEFAULT_SETTINGS.privacy.allowRoomJoin,
+      },
+    },
   };
 }
 
@@ -215,6 +238,9 @@ function loadClientProfile(
   handle?: string,
   isGuest = false,
 ): ClientProfileSnapshot {
+  if (isGuest) {
+    return createInitialClientProfile(sessionId, displayName, handle, true, 'Unverified');
+  }
   try {
     const raw = localStorage.getItem(`${CLIENT_PROFILE_KEY_PREFIX}${sessionId}`);
     if (!raw) return createInitialClientProfile(sessionId, displayName, handle, isGuest);
@@ -224,7 +250,10 @@ function loadClientProfile(
       loadout: { ...base.loadout, ...(parsed.loadout || {}) },
       bio: parsed.bio ?? base.bio,
       progression: { ...base.progression, ...(parsed.progression || {}) },
-      assignedLoftId: parsed.assignedLoftId ?? base.assignedLoftId,
+      assignedLoftId: null, // Fresh room is assigned on every load-in
+      savedLoftLayout: Array.isArray(parsed.savedLoftLayout) ? parsed.savedLoftLayout : [],
+      savedRoomTemplate: parsed.savedRoomTemplate ?? null,
+      savedOutfits: Array.isArray(parsed.savedOutfits) ? parsed.savedOutfits : [],
       ownedFurnitureIds: parsed.ownedFurnitureIds || base.ownedFurnitureIds,
       friends: (parsed.friends || []).filter((id) => !id.startsWith('npc_')),
       friendRequests: parsed.friendRequests || [],
@@ -281,14 +310,20 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     ),
   );
 
-  // Reload profile when sessionId switches (e.g. sign in / create account / guest)
+  // Reload profile when sessionId switches (skip when guest upgrades in-place)
+  const skipNextProfileReloadRef = useRef(false);
   useEffect(() => {
+    if (skipNextProfileReloadRef.current) {
+      skipNextProfileReloadRef.current = false;
+      return;
+    }
     setProfile(
       loadClientProfile(sessionId, undefined, undefined, authSession?.isGuest ?? false),
     );
   }, [sessionId, authSession?.isGuest]);
 
   const [remotePeers, setRemotePeers] = useState<Record<string, PeerAvatarState>>({});
+  const [doorTransitEvents, setDoorTransitEvents] = useState<DoorTransitEvent[]>([]);
   const [roomMessages, setRoomMessages] = useState<RoomChatMessage[]>([]);
   const [toastQueue, setToastQueue] = useState<
     { id: string; title: string; subtitle: string; tone: 'pink' | 'blue' | 'yellow' | 'red' }[]
@@ -301,7 +336,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         floorId: initWorld.elevatorFloorMap[el.id] || el.stops[0],
         targetFloorId: null,
         isMoving: false,
-        doorsOpen: true,
+        doorsOpen: false,
         passengerIds: [],
       };
     }
@@ -335,6 +370,10 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
   const localVoiceRef = useRef<{ isTalking: boolean; voiceRange: VoiceRangeMode }>({
     isTalking: false,
     voiceRange: 'normal',
+  });
+  const localEmoteRef = useRef<{ emote: AvatarEmoteId | null; startedAt: number }>({
+    emote: null,
+    startedAt: 0,
   });
 
   const pushToast = useCallback(
@@ -382,14 +421,50 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     [],
   );
 
+  // Persist registered user profile (never persist temporary guest profiles across logout)
   useEffect(() => {
-    if (!authSession?.authenticated) return;
+    if (!authSession?.authenticated || authSession.isGuest) return;
     try {
       localStorage.setItem(`${CLIENT_PROFILE_KEY_PREFIX}${sessionId}`, JSON.stringify(profile));
     } catch {
       // Ignore storage error
     }
-  }, [authSession?.authenticated, profile, sessionId]);
+  }, [authSession?.authenticated, authSession?.isGuest, profile, sessionId]);
+
+  const releaseOwnedRoomsForOwner = useCallback(
+    (ownerId: string) => {
+      updateSharedWorld((prev) => {
+        let changed = false;
+        const nextPerms = { ...prev.roomPermissions };
+        const nextFurn = { ...prev.roomFurniture };
+        for (const [roomId, perm] of Object.entries(prev.roomPermissions)) {
+          if (perm?.ownerId === ownerId) {
+            delete nextPerms[roomId];
+            nextFurn[roomId] = [];
+            changed = true;
+          }
+        }
+        if (!changed) return prev;
+        return {
+          ...prev,
+          roomPermissions: nextPerms,
+          roomFurniture: nextFurn,
+        };
+      });
+    },
+    [updateSharedWorld],
+  );
+
+  // Sync account-level saved loft layout whenever furniture in the player's assigned room changes
+  const syncSavedLoftLayout = useCallback((roomId: string, items: PlacedFurnitureItem[]) => {
+    setProfile((prev) => {
+      if (prev.assignedLoftId !== roomId) return prev;
+      return {
+        ...prev,
+        savedLoftLayout: items,
+      };
+    });
+  }, []);
 
   const checkUsernameAvailable = useCallback(
     (username: string): boolean => {
@@ -426,6 +501,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         accountId: match.id,
         isGuest: false,
         email: match.email,
+        dob: match.dob,
         emailVerified: match.emailVerified,
         authenticated: true,
       };
@@ -438,6 +514,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       const loaded = loadClientProfile(match.id, match.username, match.handle, false);
       loaded.loadout.displayName = match.username;
       loaded.loadout.handle = match.handle;
+      loaded.assignedLoftId = null; // Assign first free room fresh on every load-in
       setProfile(loaded);
       return { ok: true };
     },
@@ -486,6 +563,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         accountId: accId,
         isGuest: false,
         email: cleanEmail,
+        dob: params.dob,
         emailVerified: true,
         authenticated: true,
       };
@@ -496,7 +574,8 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       }
       setAuthSession(nextAuth);
 
-      const initProfile = createInitialClientProfile(accId, cleanUser, cleanHandle, false);
+      const tier = computeAgeTier(params.dob, false, true);
+      const initProfile = createInitialClientProfile(accId, cleanUser, cleanHandle, false, tier);
       if (params.starterLoadout) {
         initProfile.loadout = {
           ...initProfile.loadout,
@@ -509,7 +588,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         id: `notif_welcome_${Date.now()}`,
         category: 'account',
         title: 'Account & Email Verified',
-        body: `Welcome to Friendr, ${cleanUser}. Your Level 3+ residential loft awaits.`,
+        body: `Welcome to friendr, ${cleanUser}. Your first free Level 3+ loft is ready.`,
         read: false,
         timestamp: Date.now(),
       });
@@ -524,15 +603,139 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     [],
   );
 
+  // Convert active Guest session to a permanent account while keeping their assigned room & furniture layout!
+  const upgradeGuestToAccount = useCallback(
+    (params: {
+      username: string;
+      email: string;
+      password: string;
+      dob: string;
+    }): { ok: boolean; error?: string; accountId?: string } => {
+      const cleanUser = params.username.trim();
+      const cleanHandle = cleanUser.toLowerCase().replace(/[^a-z0-9_]/g, '_');
+      const cleanEmail = params.email.trim().toLowerCase();
+      const latestAccounts = loadAccounts();
+
+      if (
+        latestAccounts.some(
+          (a) => a.handle.toLowerCase() === cleanHandle || a.email.toLowerCase() === cleanEmail,
+        )
+      ) {
+        return { ok: false, error: 'Username or email is already registered.' };
+      }
+
+      const oldGuestId = sessionId;
+      const accId = `usr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const record: AuthAccountRecord = {
+        id: accId,
+        username: cleanUser,
+        handle: cleanHandle,
+        email: cleanEmail,
+        passwordHash: params.password,
+        dob: params.dob,
+        isGuest: false,
+        emailVerified: true,
+        bio: profile.bio || 'Living at The Promenade.',
+        createdAt: Date.now(),
+      };
+      const updated = [...latestAccounts, record];
+      saveAccounts(updated);
+      setAccounts(updated);
+
+      // Preserve current room ownership & furniture layout under the new permanent account ID
+      const activeLoftId = profile.assignedLoftId;
+      const currentLoftFurniture = activeLoftId
+        ? sharedWorld.roomFurniture[activeLoftId] || profile.savedLoftLayout
+        : profile.savedLoftLayout;
+
+      if (activeLoftId) {
+        updateSharedWorld((prev) => {
+          const existingPerm = prev.roomPermissions[activeLoftId];
+          if (!existingPerm || existingPerm.ownerId !== oldGuestId) return prev;
+          return {
+            ...prev,
+            roomPermissions: {
+              ...prev.roomPermissions,
+              [activeLoftId]: {
+                ...existingPerm,
+                ownerId: accId,
+                ownerName: cleanUser,
+              },
+            },
+          };
+        });
+      }
+
+      const nextAuth: ActiveSessionAuth = {
+        accountId: accId,
+        isGuest: false,
+        email: cleanEmail,
+        dob: params.dob,
+        emailVerified: true,
+        authenticated: true,
+      };
+      try {
+        sessionStorage.setItem(ACTIVE_AUTH_KEY, JSON.stringify(nextAuth));
+      } catch {
+        // Ignore
+      }
+
+      const upgradedProfile: ClientProfileSnapshot = {
+        ...profile,
+        loadout: {
+          ...profile.loadout,
+          displayName: cleanUser,
+          handle: cleanHandle,
+        },
+        savedLoftLayout: currentLoftFurniture,
+        notifications: [
+          {
+            id: `notif_upgrade_${Date.now()}`,
+            category: 'account' as const,
+            title: 'Guest Account Upgraded',
+            body: activeLoftId
+              ? `Your room (${activeLoftId}) and ${currentLoftFurniture.length} furniture piece(s) are now saved permanently to @${cleanHandle}.`
+              : `Your profile is now saved permanently to @${cleanHandle}.`,
+            read: false,
+            timestamp: Date.now(),
+          },
+          ...profile.notifications,
+        ].slice(0, 60),
+      };
+
+      skipNextProfileReloadRef.current = true;
+      setAuthSession(nextAuth);
+      setProfile(upgradedProfile);
+      try {
+        localStorage.setItem(
+          `${CLIENT_PROFILE_KEY_PREFIX}${accId}`,
+          JSON.stringify(upgradedProfile),
+        );
+      } catch {
+        // Ignore
+      }
+      pushToast(
+        'Permanent Account Created',
+        activeLoftId
+          ? `Loft ${activeLoftId} and your layout were preserved.`
+          : 'Your guest progress is now saved.',
+        'blue',
+      );
+      return { ok: true, accountId: accId };
+    },
+    [profile, pushToast, sessionId, sharedWorld.roomFurniture, updateSharedWorld],
+  );
+
   const enterAsGuest = useCallback(
     (displayName: string, starterLoadout?: Partial<AvatarLoadout>) => {
-      const guestId = `guest_${tabId.replace('tab_', '')}`;
+      const guestId = `guest_${tabId.replace('tab_', '')}_${Date.now().toString(36).slice(-3)}`;
       const cleanName = displayName.trim() || `Guest ${guestId.slice(-3).toUpperCase()}`;
       const cleanHandle = `guest_${guestId.slice(-4).toLowerCase()}`;
       const nextAuth: ActiveSessionAuth = {
         accountId: guestId,
         isGuest: true,
         email: '',
+        dob: undefined,
         emailVerified: false,
         authenticated: true,
       };
@@ -542,7 +745,13 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         // Ignore
       }
       setAuthSession(nextAuth);
-      const guestProfile = createInitialClientProfile(guestId, cleanName, cleanHandle, true);
+      const guestProfile = createInitialClientProfile(
+        guestId,
+        cleanName,
+        cleanHandle,
+        true,
+        'Unverified',
+      );
       if (starterLoadout) {
         guestProfile.loadout = {
           ...guestProfile.loadout,
@@ -557,16 +766,20 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
   );
 
   const signOut = useCallback(() => {
+    // Release the player's room back to the free list and clear its furniture on logout
+    releaseOwnedRoomsForOwner(sessionId);
     channelRef.current?.postMessage({ type: 'peer_bye', id: sessionId });
     try {
       sessionStorage.removeItem(ACTIVE_AUTH_KEY);
     } catch {
       // Ignore
     }
+    setProfile((prev) => ({ ...prev, assignedLoftId: null }));
     setAuthSession(null);
-  }, [sessionId]);
+  }, [releaseOwnedRoomsForOwner, sessionId]);
 
   const requestAccountDeletion = useCallback(() => {
+    releaseOwnedRoomsForOwner(sessionId);
     if (authSession && !authSession.isGuest) {
       const latest = loadAccounts().filter((a) => a.id !== authSession.accountId);
       saveAccounts(latest);
@@ -578,7 +791,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       // Ignore
     }
     signOut();
-  }, [authSession, sessionId, signOut]);
+  }, [authSession, releaseOwnedRoomsForOwner, sessionId, signOut]);
 
   const unlockAchievement = useCallback(
     (achievementId: string) => {
@@ -665,44 +878,74 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     [pushToast],
   );
 
-  // Server-style assignment: first available residential loft from Level 3 upward
+  // Fresh room assignment on every load-in: picks first free room of 140 (L3-R1 .. L9-R20)
+  // Hydrates registered user's account-saved layout into their assigned room; guests start empty.
   const ensureAssignedLoft = useCallback((): string | null => {
     if (!authSession?.authenticated) return null;
-    if (profile.assignedLoftId) return profile.assignedLoftId;
+    if (
+      profile.assignedLoftId &&
+      sharedWorld.roomPermissions[profile.assignedLoftId]?.ownerId === sessionId
+    ) {
+      return profile.assignedLoftId;
+    }
 
+    const latestWorld = loadSharedWorld();
     const firstFree = LOFT_ROOMS.find((loft) => {
-      const perm = sharedWorld.roomPermissions[loft.id];
+      const perm = latestWorld.roomPermissions[loft.id];
       return !perm || perm.ownerId === sessionId;
     });
     if (!firstFree) return null;
+
+    // Registered users restore their account-saved layout into whichever free room they received
+    const hydratedLayout: PlacedFurnitureItem[] = !authSession.isGuest
+      ? (profile.savedLoftLayout || []).map((item, idx) => ({
+          ...item,
+          instanceId: item.instanceId || `furn_saved_${Date.now()}_${idx}`,
+        }))
+      : [];
 
     setProfile((prev) => ({
       ...prev,
       assignedLoftId: firstFree.id,
     }));
-    updateSharedWorld((prev) => ({
-      ...prev,
-      roomPermissions: {
-        ...prev.roomPermissions,
-        [firstFree.id]: {
-          ownerId: sessionId,
-          ownerName: profile.loadout.displayName,
-          accessMode: 'open',
-          allowlist: [],
-        },
-      },
-    }));
+    updateSharedWorld((prev) => {
+      const nextPerms = { ...prev.roomPermissions };
+      const nextFurn = { ...prev.roomFurniture };
+      // Release any stale loft previously held by this sessionId
+      for (const [rid, perm] of Object.entries(prev.roomPermissions)) {
+        if (perm?.ownerId === sessionId && rid !== firstFree.id) {
+          delete nextPerms[rid];
+          nextFurn[rid] = [];
+        }
+      }
+      nextPerms[firstFree.id] = {
+        ownerId: sessionId,
+        ownerName: profile.loadout.displayName,
+        accessMode: 'open',
+        allowlist: [],
+      };
+      nextFurn[firstFree.id] = hydratedLayout;
+      return {
+        ...prev,
+        roomPermissions: nextPerms,
+        roomFurniture: nextFurn,
+      };
+    });
     pushNotification(
       'room',
       `Loft ${firstFree.id} Assigned`,
-      'Your personal residential loft on Level 3+ is ready to customize.',
+      !authSession.isGuest && hydratedLayout.length > 0
+        ? `Assigned fresh room ${firstFree.id} and restored your ${hydratedLayout.length} saved furniture piece(s).`
+        : `Assigned first free room ${firstFree.id} on ${firstFree.floorId}. Starts empty until you decorate.`,
     );
     unlockAchievement('loft-owner');
     return firstFree.id;
   }, [
     authSession?.authenticated,
+    authSession?.isGuest,
     profile.assignedLoftId,
     profile.loadout.displayName,
+    profile.savedLoftLayout,
     pushNotification,
     sessionId,
     sharedWorld.roomPermissions,
@@ -817,6 +1060,21 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
               pushToast('Friend Added', `${responderName} accepted your friend request.`, 'blue');
             }
           }
+        } else if (msg.type === 'peer_door_transit' && msg.payload?.peerId !== sessionId) {
+          const evData = msg.payload as DoorTransitEvent;
+          const cutoff = Date.now() - 3500;
+          setDoorTransitEvents((prev) => [
+            ...prev.filter((d) => d.timestamp > cutoff && !(d.peerId === evData.peerId && d.roomId === evData.roomId)),
+            evData,
+          ]);
+          setRemotePeers((prev) => {
+            const existing = prev[evData.peerId];
+            if (!existing) return prev;
+            return {
+              ...prev,
+              [evData.peerId]: { ...existing, doorTransit: evData },
+            };
+          });
         } else if (msg.type === 'world_sync' && msg.payload) {
           setSharedWorld(msg.payload as SharedWorldSnapshot);
         }
@@ -836,12 +1094,29 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     };
     const onUnload = () => {
       ch?.postMessage({ type: 'peer_bye', id: sessionId });
+      // Release held room & clear its furniture when the player closes/unloads the session
+      try {
+        const latest = loadSharedWorld();
+        let changed = false;
+        for (const [rid, perm] of Object.entries(latest.roomPermissions)) {
+          if (perm?.ownerId === sessionId) {
+            delete latest.roomPermissions[rid];
+            latest.roomFurniture[rid] = [];
+            changed = true;
+          }
+        }
+        if (changed) {
+          localStorage.setItem(SHARED_WORLD_KEY, JSON.stringify(latest));
+          ch?.postMessage({ type: 'world_sync', payload: latest });
+        }
+      } catch {
+        // Ignore unload storage errors
+      }
     };
 
     window.addEventListener('storage', onStorage);
     window.addEventListener('beforeunload', onUnload);
     return () => {
-      onUnload();
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('beforeunload', onUnload);
       ch?.close();
@@ -855,6 +1130,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     const publish = () => {
       const c = localCoordsRef.current;
       const v = localVoiceRef.current;
+      const em = localEmoteRef.current;
       const state: PeerAvatarState = {
         id: sessionId,
         isGuest: authSession.isGuest,
@@ -864,6 +1140,8 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         yaw: c.yaw,
         isMoving: c.isMoving,
         isSitting: c.isSitting,
+        activeEmote: em.emote,
+        emoteStartedAt: em.startedAt,
         isTalking: v.isTalking,
         voiceRange: v.voiceRange,
         loadout: profile.loadout,
@@ -971,8 +1249,21 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     [allOtherPeers, currentRoomId, isWorldActive],
   );
 
+  const ageTier: AgeTier = useMemo(
+    () => computeAgeTier(authSession?.dob, authSession?.isGuest, authSession?.emailVerified),
+    [authSession?.dob, authSession?.emailVerified, authSession?.isGuest],
+  );
+
   const canEnterRoom = useCallback(
     (roomId: string): { allowed: boolean; reason?: string } => {
+      // Enforce Age & Safety gate on Level 2 North Wing (Casino / 21+ VIP Entertainment Lounge)
+      if (roomId === 'L2-NORTH-WING' && ageTier !== 'Verified 21+') {
+        return {
+          allowed: false,
+          reason: `L2 North Wing Entertainment & Casino Lounge requires Verified 21+ status (your status: ${ageTier}).`,
+        };
+      }
+
       // Enforce real elevator rule: can only board an elevator car when it is on your current floor and doors are open
       if (roomId.startsWith('ELEV-') && !currentRoomId.startsWith('ELEV-')) {
         const elevId = roomId.replace('ELEV-', '');
@@ -988,7 +1279,13 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         if (liftFloor && liftFloor !== currentSpec.floorId) {
           return {
             allowed: false,
-            reason: `Lift ${elevId} is currently on ${liftFloor}. Tap the door to call it first.`,
+            reason: `Lift ${elevId} is currently on ${liftFloor}. Double-tap the door to call it first.`,
+          };
+        }
+        if (!tr?.doorsOpen) {
+          return {
+            allowed: false,
+            reason: `Lift ${elevId} doors are closed. Double-tap the door to open.`,
           };
         }
       }
@@ -1024,6 +1321,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       return { allowed: true };
     },
     [
+      ageTier,
       currentRoomId,
       elevatorTransit,
       getRoomOccupancy,
@@ -1035,14 +1333,84 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
   );
 
   const transitTimersRef = useRef<Record<string, number>>({});
+  const doorAutoCloseTimersRef = useRef<Record<string, number>>({});
+  const ELEVATOR_DOOR_AUTO_CLOSE_MS = 6500;
+
+  const clearElevatorAutoClose = useCallback((elevatorId: string) => {
+    const existing = doorAutoCloseTimersRef.current[elevatorId];
+    if (existing) {
+      window.clearTimeout(existing);
+      delete doorAutoCloseTimersRef.current[elevatorId];
+    }
+  }, []);
+
+  const scheduleElevatorAutoClose = useCallback(
+    (elevatorId: string, delayMs = ELEVATOR_DOOR_AUTO_CLOSE_MS) => {
+      clearElevatorAutoClose(elevatorId);
+      doorAutoCloseTimersRef.current[elevatorId] = window.setTimeout(() => {
+        delete doorAutoCloseTimersRef.current[elevatorId];
+        setElevatorTransit((prev) => {
+          const cur = prev[elevatorId];
+          if (!cur || cur.isMoving || !cur.doorsOpen) return prev;
+          return {
+            ...prev,
+            [elevatorId]: {
+              ...cur,
+              doorsOpen: false,
+            },
+          };
+        });
+      }, delayMs);
+    },
+    [clearElevatorAutoClose],
+  );
+
+  const openElevatorDoors = useCallback(
+    (elevatorId: string) => {
+      const el = ELEVATORS.find((e) => e.id === elevatorId);
+      if (!el) return;
+      const currentFloor = sharedWorld.elevatorFloorMap[elevatorId] || el.stops[0];
+      setElevatorTransit((prev) => {
+        const cur = prev[elevatorId];
+        if (cur?.isMoving) return prev;
+        return {
+          ...prev,
+          [elevatorId]: {
+            floorId: currentFloor,
+            targetFloorId: null,
+            isMoving: false,
+            doorsOpen: true,
+            passengerIds: cur?.passengerIds?.length ? cur.passengerIds : [sessionId],
+          },
+        };
+      });
+      scheduleElevatorAutoClose(elevatorId);
+    },
+    [scheduleElevatorAutoClose, sessionId, sharedWorld.elevatorFloorMap],
+  );
+
+  // Ensure elevator doors also auto-close after stepping inside the car
+  useEffect(() => {
+    if (!currentRoomId.startsWith('ELEV-')) return;
+    const elevId = currentRoomId.replace('ELEV-', '');
+    const tr = elevatorTransit[elevId];
+    if (tr && !tr.isMoving && tr.doorsOpen && !doorAutoCloseTimersRef.current[elevId]) {
+      scheduleElevatorAutoClose(elevId, ELEVATOR_DOOR_AUTO_CLOSE_MS);
+    }
+  }, [currentRoomId, elevatorTransit, scheduleElevatorAutoClose]);
+
   const dispatchElevator = useCallback(
     (elevatorId: string, destination: FloorId) => {
       const el = ELEVATORS.find((e) => e.id === elevatorId);
       if (!el || !el.stops.includes(destination)) return;
 
       const currentFloor = sharedWorld.elevatorFloorMap[elevatorId] || el.stops[0];
-      if (currentFloor === destination) return;
+      if (currentFloor === destination) {
+        openElevatorDoors(elevatorId);
+        return;
+      }
 
+      clearElevatorAutoClose(elevatorId);
       if (transitTimersRef.current[elevatorId]) {
         window.clearInterval(transitTimersRef.current[elevatorId]);
       }
@@ -1089,49 +1457,121 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         if (arrived) {
           window.clearInterval(transitTimersRef.current[elevatorId]);
           delete transitTimersRef.current[elevatorId];
+          scheduleElevatorAutoClose(elevatorId);
           if (destination === 'R') {
             unlockAchievement('skyline-rider');
           }
         }
       }, 480);
     },
-    [sessionId, sharedWorld.elevatorFloorMap, unlockAchievement, updateSharedWorld],
+    [
+      clearElevatorAutoClose,
+      openElevatorDoors,
+      scheduleElevatorAutoClose,
+      sessionId,
+      sharedWorld.elevatorFloorMap,
+      unlockAchievement,
+      updateSharedWorld,
+    ],
   );
 
   useEffect(() => {
     const timers = transitTimersRef.current;
+    const doorTimers = doorAutoCloseTimersRef.current;
     return () => {
       Object.values(timers).forEach((t) => window.clearInterval(t));
+      Object.values(doorTimers).forEach((t) => window.clearTimeout(t));
     };
   }, []);
 
-  const savePlayerLocation = useCallback((roomId: string, x: number, z: number) => {
-    setProfile((prev) => {
-      const prevLoc = prev.lastLocation;
-      if (
-        prevLoc &&
-        prevLoc.roomId === roomId &&
-        Math.abs(prevLoc.x - x) < 0.4 &&
-        Math.abs(prevLoc.z - z) < 0.4
-      ) {
-        return prev;
+  // Save player floor & location, NEVER restoring inside a closed elevator car (Section 9)
+  const savePlayerLocation = useCallback(
+    (roomId: string, x: number, z: number) => {
+      if (roomId.startsWith('ELEV-')) return;
+      const spec = getRoomShell(roomId, sharedWorld.elevatorFloorMap);
+      setProfile((prev) => {
+        const prevLoc = prev.lastLocation;
+        if (
+          prevLoc &&
+          prevLoc.roomId === roomId &&
+          Math.abs(prevLoc.x - x) < 0.4 &&
+          Math.abs(prevLoc.z - z) < 0.4
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          lastLocation: {
+            roomId,
+            floorId: spec.floorId,
+            x: Math.round(x * 100) / 100,
+            z: Math.round(z * 100) / 100,
+          },
+        };
+      });
+    },
+    [sharedWorld.elevatorFloorMap],
+  );
+
+  // Resolve valid restore room on entry: never restores inside a closed lift or locked/stale room
+  const resolveEntryLocation = useCallback(
+    (preferredRoomId?: string): { roomId: string; x: number; z: number } => {
+      const assigned = profile.assignedLoftId;
+      const fallbackRoom = assigned || 'L1';
+      const fallbackCoords = assigned ? { x: 0, z: 1.5 } : { x: 0, z: -24 };
+
+      const candidate = preferredRoomId || profile.lastLocation?.roomId;
+      if (!candidate || candidate.startsWith('ELEV-')) {
+        return { roomId: fallbackRoom, ...fallbackCoords };
+      }
+
+      // If candidate is a residential loft that is NOT the player's currently assigned room, check permissions
+      const isLoft = LOFT_ROOMS.some((l) => l.id === candidate);
+      if (isLoft && candidate !== assigned) {
+        const perm = sharedWorld.roomPermissions[candidate];
+        if (!perm || perm.accessMode !== 'open') {
+          return { roomId: fallbackRoom, ...fallbackCoords };
+        }
+      }
+
+      const access = canEnterRoom(candidate);
+      if (!access.allowed) {
+        return { roomId: fallbackRoom, ...fallbackCoords };
+      }
+
+      if (profile.lastLocation && profile.lastLocation.roomId === candidate) {
+        return {
+          roomId: candidate,
+          x: profile.lastLocation.x,
+          z: profile.lastLocation.z,
+        };
       }
       return {
-        ...prev,
-        lastLocation: {
-          roomId,
-          x: Math.round(x * 100) / 100,
-          z: Math.round(z * 100) / 100,
-        },
+        roomId: candidate,
+        x: 0,
+        z: isLoft ? 1.5 : -24,
       };
-    });
-  }, []);
+    },
+    [canEnterRoom, profile.assignedLoftId, profile.lastLocation, sharedWorld.roomPermissions],
+  );
 
   const updateLocalTransform = useCallback(
     (x: number, z: number, yaw: number, isMoving: boolean, isSitting = false) => {
       localCoordsRef.current = { x, z, yaw, isMoving, isSitting };
     },
     [],
+  );
+
+  const notifyDoorTransit = useCallback(
+    (event: Omit<DoorTransitEvent, 'peerId' | 'timestamp'>) => {
+      const payload: DoorTransitEvent = {
+        ...event,
+        peerId: sessionId,
+        timestamp: Date.now(),
+      };
+      channelRef.current?.postMessage({ type: 'peer_door_transit', payload });
+    },
+    [sessionId],
   );
 
   const updateLocalVoice = useCallback(
@@ -1141,6 +1581,10 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     },
     [unlockAchievement],
   );
+
+  const updateLocalEmote = useCallback((emote: AvatarEmoteId | null, startedAt: number) => {
+    localEmoteRef.current = { emote, startedAt };
+  }, []);
 
   const updateLoadout = useCallback(
     (patch: Partial<AvatarLoadout>) => {
@@ -1152,6 +1596,48 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     },
     [unlockAchievement],
   );
+
+  const saveCurrentOutfit = useCallback(
+    (name: string) => {
+      const cleanName = name.trim() || `Look ${profile.savedOutfits.length + 1}`;
+      const { displayName: _dn, handle: _h, ...outfitOnly } = profile.loadout;
+      const record: SavedOutfitRecord = {
+        id: `outfit_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        name: cleanName,
+        loadout: outfitOnly,
+        createdAt: Date.now(),
+      };
+      setProfile((prev) => ({
+        ...prev,
+        savedOutfits: [record, ...prev.savedOutfits].slice(0, 16),
+      }));
+      pushToast('Outfit Saved', `Saved "${cleanName}" to your Wardrobe.`, 'pink');
+    },
+    [profile.loadout, profile.savedOutfits.length, pushToast],
+  );
+
+  const applySavedOutfit = useCallback(
+    (outfitId: string) => {
+      const found = profile.savedOutfits.find((o) => o.id === outfitId);
+      if (!found) return;
+      setProfile((prev) => ({
+        ...prev,
+        loadout: {
+          ...prev.loadout,
+          ...found.loadout,
+        },
+      }));
+      pushToast('Outfit Applied', `Wearing "${found.name}".`, 'blue');
+    },
+    [profile.savedOutfits, pushToast],
+  );
+
+  const deleteSavedOutfit = useCallback((outfitId: string) => {
+    setProfile((prev) => ({
+      ...prev,
+      savedOutfits: prev.savedOutfits.filter((o) => o.id !== outfitId),
+    }));
+  }, []);
 
   const updateBio = useCallback((bio: string) => {
     setProfile((prev) => ({ ...prev, bio }));
@@ -1300,14 +1786,16 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         z,
         rotationDeg,
       };
+      const nextRoomItems = [...prevItems, placed];
 
       updateSharedWorld((prev) => ({
         ...prev,
         roomFurniture: {
           ...prev.roomFurniture,
-          [roomId]: [...(prev.roomFurniture[roomId] || []), placed],
+          [roomId]: nextRoomItems,
         },
       }));
+      syncSavedLoftLayout(roomId, nextRoomItems);
       const now = Date.now();
       setProfile((prev) => {
         const idx = prev.ownedFurnitureIds.indexOf(catalogId);
@@ -1339,6 +1827,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       pushToast,
       sharedWorld.elevatorFloorMap,
       sharedWorld.roomFurniture,
+      syncSavedLoftLayout,
       unlockAchievement,
       updateSharedWorld,
     ],
@@ -1355,15 +1844,15 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       }
       const prevItems = sharedWorld.roomFurniture[roomId] || [];
       pushHistorySnapshot(prevItems);
+      const nextItems = prevItems.map((f) => (f.instanceId === instanceId ? { ...f, x, z } : f));
       updateSharedWorld((prev) => ({
         ...prev,
         roomFurniture: {
           ...prev.roomFurniture,
-          [roomId]: (prev.roomFurniture[roomId] || []).map((f) =>
-            f.instanceId === instanceId ? { ...f, x, z } : f,
-          ),
+          [roomId]: nextItems,
         },
       }));
+      syncSavedLoftLayout(roomId, nextItems);
       return true;
     },
     [
@@ -1371,6 +1860,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       pushToast,
       sharedWorld.elevatorFloorMap,
       sharedWorld.roomFurniture,
+      syncSavedLoftLayout,
       updateSharedWorld,
     ],
   );
@@ -1379,17 +1869,141 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     (roomId: string, instanceId: string) => {
       const prevItems = sharedWorld.roomFurniture[roomId] || [];
       pushHistorySnapshot(prevItems);
+      const nextItems = prevItems.map((f) =>
+        f.instanceId === instanceId ? { ...f, rotationDeg: (f.rotationDeg + 90) % 360 } : f,
+      );
       updateSharedWorld((prev) => ({
         ...prev,
         roomFurniture: {
           ...prev.roomFurniture,
-          [roomId]: (prev.roomFurniture[roomId] || []).map((f) =>
-            f.instanceId === instanceId ? { ...f, rotationDeg: (f.rotationDeg + 90) % 360 } : f,
-          ),
+          [roomId]: nextItems,
         },
       }));
+      syncSavedLoftLayout(roomId, nextItems);
     },
-    [pushHistorySnapshot, sharedWorld.roomFurniture, updateSharedWorld],
+    [pushHistorySnapshot, sharedWorld.roomFurniture, syncSavedLoftLayout, updateSharedWorld],
+  );
+
+  const recolorPlacedFurniture = useCallback(
+    (roomId: string, instanceId: string, colorHex: string) => {
+      const prevItems = sharedWorld.roomFurniture[roomId] || [];
+      pushHistorySnapshot(prevItems);
+      const nextItems = prevItems.map((f) =>
+        f.instanceId === instanceId ? { ...f, customColor: colorHex } : f,
+      );
+      updateSharedWorld((prev) => ({
+        ...prev,
+        roomFurniture: {
+          ...prev.roomFurniture,
+          [roomId]: nextItems,
+        },
+      }));
+      syncSavedLoftLayout(roomId, nextItems);
+    },
+    [pushHistorySnapshot, sharedWorld.roomFurniture, syncSavedLoftLayout, updateSharedWorld],
+  );
+
+  const duplicatePlacedFurniture = useCallback(
+    (roomId: string, instanceId: string): string | null => {
+      const list = sharedWorld.roomFurniture[roomId] || [];
+      const source = list.find((f) => f.instanceId === instanceId);
+      if (!source) return null;
+      const spec = getRoomShell(roomId, sharedWorld.elevatorFloorMap);
+      const hw = Math.max(0.8, spec.width / 2 - 1.1);
+      const hd = Math.max(0.8, spec.depth / 2 - 1.1);
+
+      // Pick a clear offset near the source piece
+      const offsets: [number, number][] = [
+        [1.2, 0],
+        [-1.2, 0],
+        [0, -1.2],
+        [0, 1.2],
+        [1.2, -1.2],
+        [-1.2, -1.2],
+      ];
+      let nx = source.x;
+      let nz = source.z;
+      for (const [ox, oz] of offsets) {
+        const cx = Math.max(-hw, Math.min(hw, Math.round((source.x + ox) * 2) / 2));
+        const cz = Math.max(-hd, Math.min(hd, Math.round((source.z + oz) * 2) / 2));
+        const blocksDoor = spec.portals.some((p) => Math.hypot(cx - p.x, cz - p.z) < 2.1);
+        if (!blocksDoor) {
+          nx = cx;
+          nz = cz;
+          break;
+        }
+      }
+
+      pushHistorySnapshot(list);
+      const cloned: PlacedFurnitureItem = {
+        ...source,
+        instanceId: `furn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        x: nx,
+        z: nz,
+      };
+      const nextItems = [...list, cloned];
+      updateSharedWorld((prev) => ({
+        ...prev,
+        roomFurniture: {
+          ...prev.roomFurniture,
+          [roomId]: nextItems,
+        },
+      }));
+      syncSavedLoftLayout(roomId, nextItems);
+      pushToast('Duplicated', `Cloned ${FURNITURE_BY_ID[source.catalogId]?.name || 'item'}.`, 'blue');
+      return cloned.instanceId;
+    },
+    [
+      pushHistorySnapshot,
+      pushToast,
+      sharedWorld.elevatorFloorMap,
+      sharedWorld.roomFurniture,
+      syncSavedLoftLayout,
+      updateSharedWorld,
+    ],
+  );
+
+  const applyRoomTemplate = useCallback(
+    (roomId: string, templateId: RoomTemplateId) => {
+      const tpl = ROOM_TEMPLATES.find((t) => t.id === templateId);
+      if (!tpl) return;
+      const spec = getRoomShell(roomId, sharedWorld.elevatorFloorMap);
+      const hw = Math.max(0.8, spec.width / 2 - 1.1);
+      const hd = Math.max(0.8, spec.depth / 2 - 1.1);
+      const prevItems = sharedWorld.roomFurniture[roomId] || [];
+      pushHistorySnapshot(prevItems);
+
+      const nextItems: PlacedFurnitureItem[] = tpl.items.map((it, idx) => ({
+        instanceId: `furn_tpl_${Date.now()}_${idx}`,
+        catalogId: it.catalogId,
+        x: Math.max(-hw, Math.min(hw, it.x)),
+        z: Math.max(-hd, Math.min(hd, it.z)),
+        rotationDeg: it.rotationDeg,
+        customColor: it.customColor,
+      }));
+      updateSharedWorld((prev) => ({
+        ...prev,
+        roomFurniture: {
+          ...prev.roomFurniture,
+          [roomId]: nextItems,
+        },
+      }));
+      setProfile((prev) => ({
+        ...prev,
+        savedRoomTemplate: templateId,
+        savedLoftLayout: prev.assignedLoftId === roomId ? nextItems : prev.savedLoftLayout,
+      }));
+      pushToast('Template Applied', `Applied ${tpl.label} layout to ${roomId}.`, 'pink');
+      unlockAchievement('interior-stylist');
+    },
+    [
+      pushHistorySnapshot,
+      pushToast,
+      sharedWorld.elevatorFloorMap,
+      sharedWorld.roomFurniture,
+      unlockAchievement,
+      updateSharedWorld,
+    ],
   );
 
   const removePlacedFurniture = useCallback(
@@ -1398,19 +2012,21 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       const target = list.find((f) => f.instanceId === instanceId);
       if (!target) return;
       pushHistorySnapshot(list);
+      const nextItems = list.filter((f) => f.instanceId !== instanceId);
       updateSharedWorld((prev) => ({
         ...prev,
         roomFurniture: {
           ...prev.roomFurniture,
-          [roomId]: (prev.roomFurniture[roomId] || []).filter((f) => f.instanceId !== instanceId),
+          [roomId]: nextItems,
         },
       }));
+      syncSavedLoftLayout(roomId, nextItems);
       setProfile((prev) => ({
         ...prev,
         ownedFurnitureIds: [...prev.ownedFurnitureIds, target.catalogId],
       }));
     },
-    [pushHistorySnapshot, sharedWorld.roomFurniture, updateSharedWorld],
+    [pushHistorySnapshot, sharedWorld.roomFurniture, syncSavedLoftLayout, updateSharedWorld],
   );
 
   const clearRoomFurniture = useCallback(
@@ -1425,12 +2041,13 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
           [roomId]: [],
         },
       }));
+      syncSavedLoftLayout(roomId, []);
       setProfile((prev) => ({
         ...prev,
         ownedFurnitureIds: [...prev.ownedFurnitureIds, ...list.map((l) => l.catalogId)],
       }));
     },
-    [pushHistorySnapshot, sharedWorld.roomFurniture, updateSharedWorld],
+    [pushHistorySnapshot, sharedWorld.roomFurniture, syncSavedLoftLayout, updateSharedWorld],
   );
 
   const undoFurniture = useCallback(
@@ -1443,13 +2060,14 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
           ...prev,
           roomFurniture: { ...prev.roomFurniture, [roomId]: previous },
         }));
+        syncSavedLoftLayout(roomId, previous);
         return {
           past: hist.past.slice(0, -1),
           future: [current, ...hist.future],
         };
       });
     },
-    [sharedWorld.roomFurniture, updateSharedWorld],
+    [sharedWorld.roomFurniture, syncSavedLoftLayout, updateSharedWorld],
   );
 
   const redoFurniture = useCallback(
@@ -1462,13 +2080,14 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
           ...prev,
           roomFurniture: { ...prev.roomFurniture, [roomId]: nextState },
         }));
+        syncSavedLoftLayout(roomId, nextState);
         return {
           past: [...hist.past, current],
           future: hist.future.slice(1),
         };
       });
     },
-    [sharedWorld.roomFurniture, updateSharedWorld],
+    [sharedWorld.roomFurniture, syncSavedLoftLayout, updateSharedWorld],
   );
 
   const sendRoomChat = useCallback(
@@ -1751,6 +2370,10 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     return s;
   }, [sharedWorld.roomPermissions]);
 
+  const occupiedRoomsCount = claimedLoftsSet.size;
+  const freeRoomsCount = Math.max(0, LOFT_ROOMS.length - occupiedRoomsCount);
+  const lobbyQueuePosition = !profile.assignedLoftId && freeRoomsCount === 0 ? 1 : 0;
+
   const currentRoomMessages = useMemo(() => {
     const blocked = new Set(profile.blockedIds);
     return roomMessages.filter((m) => m.roomId === currentRoomId && !blocked.has(m.senderId));
@@ -1761,10 +2384,13 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     authSession,
     isGuest: authSession?.isGuest ?? false,
     email: authSession?.email || '',
+    ageTier,
     loadout: profile.loadout,
     bio: profile.bio,
     progression: profile.progression,
     assignedLoftId: profile.assignedLoftId,
+    savedRoomTemplate: profile.savedRoomTemplate,
+    savedOutfits: profile.savedOutfits,
     ownedFurnitureIds: profile.ownedFurnitureIds,
     friends: profile.friends,
     friendRequests: profile.friendRequests,
@@ -1783,8 +2409,12 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     elevatorFloorMap: sharedWorld.elevatorFloorMap,
     elevatorTransit,
     claimedLoftsSet,
+    occupiedRoomsCount,
+    freeRoomsCount,
+    lobbyQueuePosition,
     allOtherPeers,
     peersInCurrentRoom,
+    doorTransitEvents,
     searchablePlayers,
     currentRoomMessages,
     canUndoFurniture: furnitureHistory.past.length > 0,
@@ -1794,17 +2424,25 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     checkUsernameAvailable,
     signInAccount,
     createNewAccount,
+    upgradeGuestToAccount,
     enterAsGuest,
     signOut,
     requestAccountDeletion,
     getRoomOccupancy,
     canEnterRoom,
     ensureAssignedLoft,
+    resolveEntryLocation,
     dispatchElevator,
+    openElevatorDoors,
     savePlayerLocation,
     updateLocalTransform,
+    notifyDoorTransit,
     updateLocalVoice,
+    updateLocalEmote,
     updateLoadout,
+    saveCurrentOutfit,
+    applySavedOutfit,
+    deleteSavedOutfit,
     updateBio,
     updateSettings,
     setRoomAccessMode,
@@ -1813,6 +2451,9 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     placeFurnitureInRoom,
     moveFurnitureInRoom,
     rotatePlacedFurniture,
+    recolorPlacedFurniture,
+    duplicatePlacedFurniture,
+    applyRoomTemplate,
     removePlacedFurniture,
     clearRoomFurniture,
     undoFurniture,

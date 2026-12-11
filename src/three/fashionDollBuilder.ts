@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { AvatarLoadout, VOICE_RANGE_RADIUS, VoiceRangeMode } from '../data/friendrTypes';
+import {
+  AvatarEmoteId,
+  AvatarLoadout,
+  VOICE_RANGE_RADIUS,
+  VoiceRangeMode,
+} from '../data/friendrTypes';
 import { PromenadeMaterials } from './materials';
 
 export interface FashionDollRig {
@@ -432,13 +437,17 @@ export function createFashionDollAvatar(
     headGroup.add(band);
   }
 
-  // Interactive click layer if peer avatar
-  if (!options?.isLocal && options?.peerId) {
-    const hitGeo = trackGeo(new THREE.CylinderGeometry(0.42, 0.42, 2.2, 10));
+  // Interactive click layer for both peer avatars (inspect) and local avatar (double-tap for emote menu)
+  if (options?.isLocal || options?.peerId) {
+    const hitGeo = trackGeo(new THREE.CylinderGeometry(0.46, 0.46, 2.25, 10));
     const hitMat = trackMat(new THREE.MeshBasicMaterial({ visible: false }));
     const hitBox = new THREE.Mesh(hitGeo, hitMat);
-    hitBox.position.y = 1.1;
-    hitBox.userData.peerId = options.peerId;
+    hitBox.position.y = 1.12;
+    if (options?.isLocal) {
+      hitBox.userData.isLocalAvatar = true;
+    } else if (options?.peerId) {
+      hitBox.userData.peerId = options.peerId;
+    }
     hitBox.layers.enable(1);
     group.add(hitBox);
   }
@@ -473,7 +482,103 @@ export function updateFashionDollVoiceVisual(
   rig.voiceRangeRing.scale.set(radius, 1, radius);
 }
 
+export function resetFashionDollEmotePose(rig: FashionDollRig) {
+  rig.bodyRoot.rotation.set(0, 0, 0);
+  rig.headGroup.rotation.set(0, 0, 0);
+  rig.leftArm.rotation.z = 0;
+  rig.rightArm.rotation.z = 0;
+}
+
+export function applyFashionDollEmote(
+  rig: FashionDollRig,
+  emote: AvatarEmoteId,
+  elapsedSec: number,
+  isSitting = false,
+) {
+  const baseY = isSitting ? -0.38 : 0;
+  rig.bodyRoot.rotation.set(0, 0, 0);
+  rig.headGroup.rotation.set(0, 0, 0);
+  rig.leftArm.rotation.set(0, 0, 0);
+  rig.rightArm.rotation.set(0, 0, 0);
+
+  if (isSitting) {
+    rig.leftLeg.rotation.x = -Math.PI * 0.45;
+    rig.rightLeg.rotation.x = -Math.PI * 0.45;
+  } else {
+    rig.leftLeg.rotation.x = 0;
+    rig.rightLeg.rotation.x = 0;
+  }
+
+  switch (emote) {
+    case 'wave': {
+      rig.rightArm.rotation.x = -2.45;
+      rig.rightArm.rotation.z = 0.25 + Math.sin(elapsedSec * 10.5) * 0.36;
+      rig.leftArm.rotation.x = isSitting ? -0.28 : 0.08;
+      rig.headGroup.rotation.z = Math.sin(elapsedSec * 5.2) * 0.09;
+      rig.bodyRoot.position.y = baseY + (isSitting ? 0 : Math.abs(Math.sin(elapsedSec * 5.2)) * 0.04);
+      break;
+    }
+    case 'dance': {
+      const s = Math.sin(elapsedSec * 6.5);
+      const c = Math.cos(elapsedSec * 6.5);
+      rig.bodyRoot.position.y = baseY + (isSitting ? 0 : Math.abs(s) * 0.1);
+      rig.bodyRoot.rotation.z = s * 0.12;
+      rig.bodyRoot.rotation.y = c * 0.18;
+      rig.headGroup.rotation.z = -s * 0.14;
+      rig.leftArm.rotation.x = -1.1 + s * 0.65;
+      rig.rightArm.rotation.x = -1.1 - s * 0.65;
+      rig.leftArm.rotation.z = -0.35 - Math.abs(c) * 0.25;
+      rig.rightArm.rotation.z = 0.35 + Math.abs(c) * 0.25;
+      if (!isSitting) {
+        rig.leftLeg.rotation.x = s * 0.28;
+        rig.rightLeg.rotation.x = -s * 0.28;
+      }
+      break;
+    }
+    case 'cheer': {
+      const hop = isSitting ? 0 : Math.max(0, Math.sin(elapsedSec * 9.5)) * 0.22;
+      rig.bodyRoot.position.y = baseY + hop;
+      rig.leftArm.rotation.x = -2.65;
+      rig.rightArm.rotation.x = -2.65;
+      rig.leftArm.rotation.z = -0.28 - Math.sin(elapsedSec * 11) * 0.18;
+      rig.rightArm.rotation.z = 0.28 + Math.sin(elapsedSec * 11) * 0.18;
+      rig.headGroup.rotation.x = -0.14;
+      break;
+    }
+    case 'clap': {
+      const beat = Math.abs(Math.sin(elapsedSec * 10));
+      rig.bodyRoot.position.y = baseY + (isSitting ? 0 : beat * 0.03);
+      rig.leftArm.rotation.x = -1.25;
+      rig.rightArm.rotation.x = -1.25;
+      rig.leftArm.rotation.z = -0.18 + beat * 0.26;
+      rig.rightArm.rotation.z = 0.18 - beat * 0.26;
+      rig.headGroup.rotation.x = beat * 0.08;
+      break;
+    }
+    case 'bow': {
+      const phase = Math.sin(Math.min(Math.PI, (elapsedSec / 2.2) * Math.PI));
+      rig.bodyRoot.position.y = baseY;
+      rig.bodyRoot.rotation.x = phase * 0.44;
+      rig.headGroup.rotation.x = phase * 0.18;
+      rig.rightArm.rotation.x = -phase * 0.72;
+      rig.rightArm.rotation.z = -phase * 0.42;
+      rig.leftArm.rotation.x = phase * 0.22;
+      break;
+    }
+    case 'spin': {
+      rig.bodyRoot.position.y = baseY + (isSitting ? 0 : Math.abs(Math.sin(elapsedSec * 6)) * 0.08);
+      rig.bodyRoot.rotation.y = elapsedSec * Math.PI * 2.1;
+      rig.leftArm.rotation.z = -0.52;
+      rig.rightArm.rotation.z = 0.52;
+      rig.leftArm.rotation.x = -0.35;
+      rig.rightArm.rotation.x = -0.35;
+      break;
+    }
+  }
+}
+
 export function setFashionDollPose(rig: FashionDollRig, isSitting: boolean) {
+  resetFashionDollEmotePose(rig);
   if (isSitting) {
     rig.bodyRoot.position.y = -0.38;
     rig.leftLeg.rotation.x = -Math.PI * 0.45;

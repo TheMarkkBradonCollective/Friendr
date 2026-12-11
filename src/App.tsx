@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, CheckCircle2, Coins, Menu } from 'lucide-react';
 import {
   AppScreen,
+  AvatarEmoteId,
   CameraViewMode,
   ContextualInteraction,
   IsoZoomPreset,
@@ -10,6 +11,7 @@ import {
   VoiceRangeMode,
   formatOccupancy00,
 } from './data/friendrTypes';
+import { FURNITURE_BY_ID } from './data/furnitureCatalog';
 import { ELEVATORS, FloorId } from './data/promenadeSpec';
 import { RoomPortal, getRoomShell } from './data/roomShells';
 import { useFriendrWorld } from './state/useFriendrWorld';
@@ -19,6 +21,7 @@ import { ChatHud } from './components/ChatHud';
 import { ContextualInteractionMenu } from './components/ContextualInteractionMenu';
 import { ControlDock } from './components/ControlDock';
 import { ElevatorPanel } from './components/ElevatorPanel';
+import { EmoteMenu } from './components/EmoteMenu';
 import { FriendrMenuDrawer, MenuTab } from './components/FriendrMenuDrawer';
 import { GameLoadingScreen } from './components/GameLoadingScreen';
 import { IsoRoomViewport } from './components/IsoRoomViewport';
@@ -48,32 +51,14 @@ export default function App() {
   const [nearbyIsoPortal, setNearbyIsoPortal] = useState<RoomPortal | null>(null);
   const [mobileMoveVec, setMobileMoveVec] = useState<{ x: number; z: number }>({ x: 0, z: 0 });
 
-  // World & Auth State
+  // World & Auth State (VIEW 01 Welcome Screen is always the first landing page on load)
   const [appScreen, setAppScreen] = useState<AppScreen>('welcome');
+  const [upgradingGuest, setUpgradingGuest] = useState<boolean>(false);
   const [socialSubView, setSocialSubView] = useState<SocialSubView>('overview');
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [showRoomInfo, setShowRoomInfo] = useState<boolean>(false);
 
   const world = useFriendrWorld(isoRoomId, appScreen === 'game');
-
-  // Restore saved session & last saved player location on first mount
-  const initSessionCheckedRef = useRef(false);
-  useEffect(() => {
-    if (initSessionCheckedRef.current) return;
-    initSessionCheckedRef.current = true;
-    if (world.lastLocation?.roomId) {
-      setIsoRoomId(world.lastLocation.roomId);
-      setPendingEntryRoomId(world.lastLocation.roomId);
-      setIsoSpawn({
-        x: world.lastLocation.x,
-        z: world.lastLocation.z,
-        nonce: Date.now(),
-      });
-    }
-    if (world.authSession?.authenticated) {
-      setAppScreen('dashboard');
-    }
-  }, [world.authSession?.authenticated, world.lastLocation]);
 
   // Social / Menu / Wardrobe / Chat / Voice / Build UI State
   const [showWardrobe, setShowWardrobe] = useState<boolean>(false);
@@ -107,6 +92,10 @@ export default function App() {
     yaw: number;
     nonce: number;
   } | null>(null);
+  const [activeEmote, setActiveEmote] = useState<AvatarEmoteId | null>(null);
+  const [emoteStartedAt, setEmoteStartedAt] = useState<number>(0);
+  const [emoteMenuPos, setEmoteMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const localPosRef = useRef<{ x: number; z: number }>({ x: 0, z: -30 });
 
   const isoRoom = useMemo(
     () => getRoomShell(isoRoomId, world.elevatorFloorMap),
@@ -196,6 +185,9 @@ export default function App() {
       setMovingInstanceId(null);
       setSelectedFurnitureId(null);
       setContextualInteraction(null);
+      setEmoteMenuPos(null);
+      setActiveEmote(null);
+      world.updateLocalEmote(null, 0);
       setSitTarget(null);
       setShowRoomInfo(false);
     },
@@ -215,12 +207,15 @@ export default function App() {
         return;
       }
       if (currentLiftFloor === floorId) {
+        if (!tr?.doorsOpen) {
+          world.openElevatorDoors(elevatorId);
+        }
         return;
       }
       world.dispatchElevator(elevatorId, floorId);
       world.pushToast(
         `Calling Lift ${elevatorId}`,
-        `Dispatched from ${currentLiftFloor} to ${floorId}. Tap again once doors open.`,
+        `Dispatched from ${currentLiftFloor} to ${floorId}. Double-tap once doors open.`,
         'pink',
       );
     },
@@ -240,10 +235,14 @@ export default function App() {
             );
             return;
           }
+          if (!tr?.doorsOpen) {
+            world.openElevatorDoors(portal.elevatorId);
+            return;
+          }
         } else {
           const liftFloor = world.elevatorFloorMap[portal.elevatorId] || 'LL';
           const isHereAndOpen =
-            liftFloor === isoRoom.floorId && !tr?.isMoving && (tr?.doorsOpen ?? true);
+            liftFloor === isoRoom.floorId && !tr?.isMoving && Boolean(tr?.doorsOpen);
           if (!isHereAndOpen) {
             handleCallElevator(portal.elevatorId, isoRoom.floorId);
             return;
@@ -312,10 +311,54 @@ export default function App() {
         cycleCameraView();
       } else if (key === 'm') {
         setMenuOpen((o) => !o);
-      } else if (key === 'e' && nearbyIsoPortal) {
-        handleEnterIsoPortal(nearbyIsoPortal);
+      } else if (key === 'e') {
+        if (nearbyIsoPortal) {
+          if (!nearbyIsoPortal.isElevator) {
+            setWalkTargetPortal({ portal: nearbyIsoPortal, nonce: Date.now() });
+          } else {
+            handleEnterIsoPortal(nearbyIsoPortal);
+          }
+        } else if (sitTarget) {
+          setSitTarget(null);
+        } else {
+          // Desktop E also interacts with the nearest chair/furniture object within reach
+          const lp = localPosRef.current;
+          let bestItem = null as (typeof placedInCurrentRoom)[number] | null;
+          let bestD2 = 3.2 * 3.2;
+          for (const item of placedInCurrentRoom) {
+            const d2 = (item.x - lp.x) ** 2 + (item.z - lp.z) ** 2;
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              bestItem = item;
+            }
+          }
+          if (bestItem) {
+            const cat = FURNITURE_BY_ID[bestItem.catalogId];
+            if (cat?.category === 'Seating') {
+              setSitTarget({
+                x: bestItem.x,
+                z: bestItem.z,
+                yaw: ((bestItem.rotationDeg || 0) * Math.PI) / 180,
+                nonce: Date.now(),
+              });
+            } else {
+              world.pushToast(cat?.name || 'Object', 'Interacted with object in room.', 'blue');
+            }
+          } else {
+            // Desktop E opens/toggles self Emote Menu when not near a door or furniture item
+            setEmoteMenuPos((prev) =>
+              prev
+                ? null
+                : {
+                    x: Math.round(window.innerWidth * 0.5),
+                    y: Math.round(window.innerHeight * 0.45),
+                  },
+            );
+          }
+        }
       } else if (e.key === 'Escape') {
-        if (contextualInteraction) setContextualInteraction(null);
+        if (emoteMenuPos) setEmoteMenuPos(null);
+        else if (contextualInteraction) setContextualInteraction(null);
         else if (movingInstanceId) setMovingInstanceId(null);
         else if (placingCatalogId) setPlacingCatalogId(null);
         else if (showSettingsModal) setShowSettingsModal(false);
@@ -345,6 +388,7 @@ export default function App() {
     cycleCameraView,
     cycleIsoZoomPreset,
     cycleVoiceRange,
+    emoteMenuPos,
     handleEnterIsoPortal,
     inspectedPeer,
     isTalking,
@@ -352,11 +396,13 @@ export default function App() {
     menuOpen,
     movingInstanceId,
     nearbyIsoPortal,
+    placedInCurrentRoom,
     placingCatalogId,
     selectedFurnitureId,
     showRoomInfo,
     showSettingsModal,
     showWardrobe,
+    sitTarget,
     startTalking,
     stopTalking,
     world,
@@ -391,6 +437,7 @@ export default function App() {
         handle={world.loadout.handle}
         email={world.email}
         isGuest={world.isGuest}
+        ageTier={world.ageTier}
         blockedIds={world.blockedIds}
         allPeers={world.allOtherPeers}
         settings={world.settings}
@@ -399,12 +446,14 @@ export default function App() {
         onSignOut={() => {
           setShowSettingsModal(false);
           setMenuOpen(false);
+          setUpgradingGuest(false);
           world.signOut();
           setAppScreen('welcome');
         }}
         onDeleteAccount={() => {
           setShowSettingsModal(false);
           setMenuOpen(false);
+          setUpgradingGuest(false);
           world.requestAccountDeletion();
           setAppScreen('welcome');
         }}
@@ -423,11 +472,26 @@ export default function App() {
       <div className="h-screen w-screen overflow-y-auto overflow-x-hidden bg-[#FFFFFF]">
         <AuthViews
           screen={appScreen}
-          onNavigate={setAppScreen}
+          isUpgradingGuest={upgradingGuest}
+          onCancelUpgrade={() => {
+            setUpgradingGuest(false);
+            setAppScreen('dashboard');
+          }}
+          onNavigate={(next) => {
+            if (next !== 'signup') setUpgradingGuest(false);
+            setAppScreen(next);
+          }}
           onOpenSettings={() => setShowSettingsModal(true)}
           checkUsernameAvailable={world.checkUsernameAvailable}
           onSignIn={world.signInAccount}
-          onCreateAccount={world.createNewAccount}
+          onCreateAccount={(params) => {
+            if (upgradingGuest) {
+              const res = world.upgradeGuestToAccount(params);
+              if (res.ok) setUpgradingGuest(false);
+              return res;
+            }
+            return world.createNewAccount(params);
+          }}
           onEnterAsGuest={world.enterAsGuest}
         />
         {renderSettingsModal()}
@@ -442,7 +506,11 @@ export default function App() {
         <WardrobeModal
           mode="page"
           loadout={world.loadout}
+          savedOutfits={world.savedOutfits}
           onUpdateLoadout={world.updateLoadout}
+          onSaveOutfit={world.saveCurrentOutfit}
+          onApplySavedOutfit={world.applySavedOutfit}
+          onDeleteSavedOutfit={world.deleteSavedOutfit}
           onClose={() => setAppScreen('dashboard')}
         />
       </div>
@@ -458,11 +526,14 @@ export default function App() {
           onChangeSubView={setSocialSubView}
           sessionId={world.sessionId}
           isGuest={world.isGuest}
+          ageTier={world.ageTier}
           email={world.email}
           loadout={world.loadout}
           bio={world.bio}
           progression={world.progression}
           assignedLoftId={world.assignedLoftId}
+          freeRoomsCount={world.freeRoomsCount}
+          lobbyQueuePosition={world.lobbyQueuePosition}
           ownedFurnitureIds={world.ownedFurnitureIds}
           friends={world.friends}
           friendRequests={world.friendRequests}
@@ -480,7 +551,7 @@ export default function App() {
           onEnterWorld={(roomId) => launchWorldToRoom(roomId)}
           onOpenCharacterEdit={() => setAppScreen('character-create')}
           onUpgradeAccount={() => {
-            world.signOut();
+            setUpgradingGuest(true);
             setAppScreen('signup');
           }}
           onUpdateBio={world.updateBio}
@@ -498,10 +569,12 @@ export default function App() {
           onMarkAllNotificationsRead={world.markAllNotificationsRead}
           onUpdateSettings={world.updateSettings}
           onSignOut={() => {
+            setUpgradingGuest(false);
             world.signOut();
             setAppScreen('welcome');
           }}
           onDeleteAccount={() => {
+            setUpgradingGuest(false);
             world.requestAccountDeletion();
             setAppScreen('welcome');
           }}
@@ -518,18 +591,8 @@ export default function App() {
           username={world.loadout.displayName}
           assignedLoftId={world.assignedLoftId}
           onComplete={() => {
-            const saved = world.lastLocation;
-            const target = pendingEntryRoomId || saved?.roomId || 'L1';
-            if (target !== isoRoomId) {
-              const sx = saved && saved.roomId === target ? saved.x : 0;
-              const sz =
-                saved && saved.roomId === target
-                  ? saved.z
-                  : target.startsWith('L3') || target.startsWith('L4') || target.startsWith('L5')
-                    ? 1.5
-                    : -24;
-              enterIsoRoom(target, sx, sz);
-            }
+            const resolved = world.resolveEntryLocation(pendingEntryRoomId);
+            enterIsoRoom(resolved.roomId, resolved.x, resolved.z);
             setAppScreen('game');
           }}
         />
@@ -570,10 +633,25 @@ export default function App() {
           mobileMoveVec={mobileMoveVec}
           elevatorFloorMap={world.elevatorFloorMap}
           elevatorTransit={world.elevatorTransit}
+          doorTransitEvents={world.doorTransitEvents}
+          activeEmote={activeEmote}
+          emoteStartedAt={emoteStartedAt}
           onCallElevator={handleCallElevator}
           onEnterPortal={handleEnterIsoPortal}
+          canEnterPortal={(portal) => world.canEnterRoom(portal.targetRoomId)}
+          onPortalBlocked={(portal, reason) => world.pushToast(portal.label, reason, 'red')}
+          onDoorTransit={world.notifyDoorTransit}
+          onDoubleTapSelf={(x, y) => {
+            setContextualInteraction(null);
+            setEmoteMenuPos({ x, y });
+          }}
+          onClearEmote={() => {
+            setActiveEmote(null);
+            world.updateLocalEmote(null, 0);
+          }}
           onNearbyPortalChange={setNearbyIsoPortal}
           onAvatarCoordsChange={(c) => {
+            localPosRef.current = { x: c.x, z: c.z };
             world.updateLocalTransform(c.x, c.z, c.yaw, c.isMoving, Boolean(c.isSitting));
             if (!c.isMoving) {
               world.savePlayerLocation(isoRoomId, c.x, c.z);
@@ -712,6 +790,7 @@ export default function App() {
           placingCatalogId={placingCatalogId}
           movingInstanceId={movingInstanceId}
           selectedInstanceId={selectedFurnitureId}
+          activeTemplate={world.savedRoomTemplate}
           showGrid={showPlacementGrid}
           canUndo={world.canUndoFurniture}
           canRedo={world.canRedoFurniture}
@@ -728,9 +807,18 @@ export default function App() {
             setMovingInstanceId(instId);
           }}
           onRotateSelected={(instId) => world.rotatePlacedFurniture(isoRoomId, instId)}
+          onRecolorSelected={(instId, hex) => world.recolorPlacedFurniture(isoRoomId, instId, hex)}
+          onDuplicateSelected={(instId) => {
+            const nextId = world.duplicatePlacedFurniture(isoRoomId, instId);
+            if (nextId) setSelectedFurnitureId(nextId);
+          }}
           onRemoveSelected={(instId) => {
             world.removePlacedFurniture(isoRoomId, instId);
             if (selectedFurnitureId === instId) setSelectedFurnitureId(null);
+          }}
+          onApplyTemplate={(tplId) => {
+            world.applyRoomTemplate(isoRoomId, tplId);
+            setSelectedFurnitureId(null);
           }}
           onSaveAndExit={() => {
             setPlacingCatalogId(null);
@@ -752,6 +840,28 @@ export default function App() {
           exitPortal={isoRoom.portals[0]}
           onSelectFloor={(stop) => world.dispatchElevator(currentElevatorSpec.id, stop)}
           onStepOut={(portal) => handleEnterIsoPortal(portal)}
+        />
+      )}
+
+      {/* Self Double-Tap Emote Menu */}
+      {emoteMenuPos && (
+        <EmoteMenu
+          screenX={emoteMenuPos.x}
+          screenY={emoteMenuPos.y}
+          activeEmote={activeEmote}
+          isSitting={Boolean(sitTarget)}
+          onSelectEmote={(emote) => {
+            const started = Date.now();
+            setActiveEmote(emote);
+            setEmoteStartedAt(started);
+            world.updateLocalEmote(emote, started);
+          }}
+          onStopEmote={() => {
+            setActiveEmote(null);
+            world.updateLocalEmote(null, 0);
+          }}
+          onStandUp={() => setSitTarget(null)}
+          onClose={() => setEmoteMenuPos(null)}
         />
       )}
 
@@ -900,7 +1010,13 @@ export default function App() {
         onCycleCameraView={cycleCameraView}
         onCycleIsoZoomPreset={cycleIsoZoomPreset}
         onToggleFollowCamera={() => setFollowCamera((f) => !f)}
-        onEnterIsoPortalNow={handleEnterIsoPortal}
+        onEnterIsoPortalNow={(portal) => {
+          if (!portal.isElevator) {
+            setWalkTargetPortal({ portal, nonce: Date.now() });
+          } else {
+            handleEnterIsoPortal(portal);
+          }
+        }}
         onStandUp={() => setSitTarget(null)}
       />
 
@@ -934,6 +1050,8 @@ export default function App() {
           room={isoRoom}
           occupancy={currentRoomOccupancy}
           permission={world.roomPermissions[isoRoom.id]}
+          freeRoomsCount={world.freeRoomsCount}
+          occupiedRoomsCount={world.occupiedRoomsCount}
           isOwner={
             world.assignedLoftId === isoRoom.id ||
             world.roomPermissions[isoRoom.id]?.ownerId === world.sessionId
@@ -1021,7 +1139,11 @@ export default function App() {
         <WardrobeModal
           mode="modal"
           loadout={world.loadout}
+          savedOutfits={world.savedOutfits}
           onUpdateLoadout={world.updateLoadout}
+          onSaveOutfit={world.saveCurrentOutfit}
+          onApplySavedOutfit={world.applySavedOutfit}
+          onDeleteSavedOutfit={world.deleteSavedOutfit}
           onClose={() => setShowWardrobe(false)}
         />
       )}

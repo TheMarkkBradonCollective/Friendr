@@ -11,7 +11,7 @@ export interface BuiltFurnitureMesh {
 export function buildFurnitureGroup(
   catalogId: string,
   mats: PromenadeMaterials,
-  options?: { isGhost?: boolean; instanceId?: string },
+  options?: { isGhost?: boolean; instanceId?: string; customColor?: string },
 ): BuiltFurnitureMesh {
   const spec = FURNITURE_BY_ID[catalogId];
   const group = new THREE.Group();
@@ -39,29 +39,34 @@ export function buildFurnitureGroup(
       }),
     );
 
+  const hasCustomColor = Boolean(options?.customColor);
   const ivory = wrapMat('#F6F4EE', 0.85, 0.02);
   const warmWood = wrapMat('#C9A882', 0.58, 0.06);
   const darkMetal = wrapMat('#262B34', 0.3, 0.78);
-  const accentMat = wrapMat(spec?.accentHex || '#F28FB1', 0.55, 0.08);
+  const accentMat = wrapMat(options?.customColor || spec?.accentHex || '#F28FB1', 0.55, 0.08);
+  const customUpholstery = hasCustomColor ? wrapMat(options!.customColor!, 0.8, 0.03) : ivory;
   const leafGreen = wrapMat('#3F8C5C', 0.62, 0.04);
 
   if (catalogId === 'boucle-sofa') {
-    // Grounded contact shadow + frame + cushions + 2 throw pillows
+    // Grounded contact shadow + frame + cushions + throw pillow
     const base = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.5, 0.22, 1.08)), warmWood);
     base.position.set(0, 0.16, 0);
     base.castShadow = !ghost;
-    const seat = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.38, 0.24, 0.96)), ivory);
+    const seat = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.38, 0.24, 0.96)), customUpholstery);
     seat.position.set(0, 0.38, 0.04);
     seat.castShadow = !ghost;
-    const back = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.44, 0.52, 0.22)), ivory);
+    const back = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.44, 0.52, 0.22)), customUpholstery);
     back.position.set(0, 0.68, -0.38);
     back.castShadow = !ghost;
     const armGeo = trackGeo(new THREE.BoxGeometry(0.2, 0.42, 1.0));
-    const armL = new THREE.Mesh(armGeo, ivory);
+    const armL = new THREE.Mesh(armGeo, customUpholstery);
     armL.position.set(-1.14, 0.52, 0);
-    const armR = new THREE.Mesh(armGeo, ivory);
+    const armR = new THREE.Mesh(armGeo, customUpholstery);
     armR.position.set(1.14, 0.52, 0);
-    const pillow = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.38, 0.34, 0.14)), accentMat);
+    const pillow = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.38, 0.34, 0.14)),
+      hasCustomColor ? ivory : accentMat,
+    );
     pillow.position.set(-0.78, 0.62, -0.18);
     pillow.rotation.set(-0.22, 0.3, 0.12);
     group.add(base, seat, back, armL, armR, pillow);
@@ -89,9 +94,10 @@ export function buildFurnitureGroup(
     group.add(cushion, backrest);
   } else if (catalogId === 'glass-coffee-table') {
     const plinthGeo = trackGeo(new THREE.CylinderGeometry(0.18, 0.2, 0.36, 16));
-    const p1 = new THREE.Mesh(plinthGeo, ivory);
+    const plinthMat = hasCustomColor ? accentMat : ivory;
+    const p1 = new THREE.Mesh(plinthGeo, plinthMat);
     p1.position.set(-0.5, 0.18, 0);
-    const p2 = new THREE.Mesh(plinthGeo, ivory);
+    const p2 = new THREE.Mesh(plinthGeo, plinthMat);
     p2.position.set(0.5, 0.18, 0);
     const topGlass = new THREE.Mesh(
       trackGeo(new THREE.BoxGeometry(1.75, 0.06, 1.02)),
@@ -102,7 +108,10 @@ export function buildFurnitureGroup(
   } else if (catalogId === 'vanity-mirror') {
     const base = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.05, 0.08, 0.42)), warmWood);
     base.position.set(0, 0.04, 0);
-    const frame = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.96, 1.85, 0.07)), darkMetal);
+    const frame = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.96, 1.85, 0.07)),
+      hasCustomColor ? accentMat : darkMetal,
+    );
     frame.position.set(0, 0.98, -0.04);
     frame.castShadow = !ghost;
     const glass = new THREE.Mesh(
@@ -112,9 +121,10 @@ export function buildFurnitureGroup(
     glass.position.set(0, 0.98, -0.035);
     group.add(base, frame, glass);
   } else if (catalogId === 'floor-lamp') {
-    const base = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.26, 0.06, 16)), darkMetal);
+    const lampMetal = hasCustomColor ? accentMat : darkMetal;
+    const base = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.26, 0.06, 16)), lampMetal);
     base.position.set(0, 0.03, 0);
-    const stem = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.028, 0.035, 1.75, 10)), darkMetal);
+    const stem = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.028, 0.035, 1.75, 10)), lampMetal);
     stem.position.set(0, 0.9, 0);
     stem.castShadow = !ghost;
     const globe = new THREE.Mesh(
@@ -133,7 +143,10 @@ export function buildFurnitureGroup(
     globe.position.set(0, 1.86, 0);
     group.add(base, stem, globe);
   } else if (catalogId === 'monstera-planter') {
-    const pot = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.32, 0.24, 0.5, 16)), ivory);
+    const pot = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.32, 0.24, 0.5, 16)),
+      hasCustomColor ? accentMat : ivory,
+    );
     pot.position.set(0, 0.25, 0);
     pot.castShadow = !ghost;
     const soil = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.29, 0.29, 0.04, 14)), darkMetal);
@@ -205,7 +218,10 @@ export function buildPlacedFurnitureSet(
   const disposers: (() => void)[] = [];
 
   for (const item of items) {
-    const built = buildFurnitureGroup(item.catalogId, mats, { instanceId: item.instanceId });
+    const built = buildFurnitureGroup(item.catalogId, mats, {
+      instanceId: item.instanceId,
+      customColor: item.customColor,
+    });
     built.group.position.set(item.x, 0, item.z);
     built.group.rotation.y = (item.rotationDeg * Math.PI) / 180;
     group.add(built.group);

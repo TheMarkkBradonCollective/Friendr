@@ -59,7 +59,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   const elevTr = elevId ? elevatorTransit[elevId] : undefined;
   const elevIsMoving = Boolean(elevId && elevTr?.isMoving);
   const elevReadyToBoard = Boolean(
-    elevId && elevFloor === currentFloorId && !elevIsMoving && (elevTr?.doorsOpen ?? true),
+    elevId && elevFloor === currentFloorId && !elevIsMoving && Boolean(elevTr?.doorsOpen),
   );
 
   return (
@@ -98,7 +98,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   <>
                     <BellRing className="w-3.5 h-3.5 text-[#F9C6D9] shrink-0" />
                     <span>
-                      Call Lift {elevId} (on {elevFloor})
+                      {elevFloor === currentFloorId
+                        ? `Open Lift ${elevId}`
+                        : `Call Lift ${elevId} (on ${elevFloor})`}
                     </span>
                     <span className="font-mono text-[10px] text-white/75 shrink-0">E</span>
                   </>

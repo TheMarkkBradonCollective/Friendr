@@ -23,6 +23,7 @@ export const ElevatorPanel: React.FC<ElevatorPanelProps> = ({
   onStepOut,
 }) => {
   const isMoving = Boolean(transit?.isMoving);
+  const doorsOpen = !isMoving && Boolean(transit?.doorsOpen);
 
   return (
     <div className="fixed bottom-16 left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-[min(560px,calc(100vw-24px))] z-20 flex flex-col gap-2 pointer-events-none">
@@ -40,10 +41,14 @@ export const ElevatorPanel: React.FC<ElevatorPanelProps> = ({
           <span className="w-px h-3.5 bg-[#181A1F]/12" />
           <span
             className={`font-mono text-[11px] font-medium ${
-              isMoving ? 'text-[#B63D69]' : 'text-[#2BA866]'
+              isMoving
+                ? 'text-[#B63D69]'
+                : doorsOpen
+                  ? 'text-[#2BA866]'
+                  : 'text-[#68707D]'
             }`}
           >
-            {isMoving ? 'Doors Closed' : 'Doors Open'}
+            {doorsOpen ? 'Doors Open' : 'Doors Closed'}
           </span>
         </div>
 
@@ -54,8 +59,8 @@ export const ElevatorPanel: React.FC<ElevatorPanelProps> = ({
             onClick={() => onStepOut(exitPortal)}
             className="hidden md:flex pointer-events-auto min-h-[34px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#181A1F] hover:bg-[#2B303A] disabled:opacity-45 rounded-xl shadow-md items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:cursor-default"
           >
-            <DoorOpen className="w-3.5 h-3.5 text-[#6EE7B7]" />
-            <span>Exit to {currentFloor}</span>
+            <DoorOpen className={`w-3.5 h-3.5 ${doorsOpen ? 'text-[#6EE7B7]' : 'text-[#F28FB1]'}`} />
+            <span>{doorsOpen ? `Exit to ${currentFloor}` : 'Open Doors'}</span>
             <span className="font-mono text-[10px] text-white/70">E</span>
           </button>
         )}

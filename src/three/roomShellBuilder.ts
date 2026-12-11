@@ -17,11 +17,27 @@ export interface ElevatorDoorRig {
   openAmount: number;
 }
 
+export interface SwingDoorLeafRig {
+  pivot: THREE.Group;
+  openRotationY: number;
+}
+
+export interface SwingDoorRig {
+  portalId: string;
+  wall: 'north' | 'south' | 'west' | 'east';
+  x: number;
+  z: number;
+  width: number;
+  leaves: SwingDoorLeafRig[];
+  openAmount: number;
+}
+
 export interface BuiltRoomShell {
   group: THREE.Group;
   floorMesh: THREE.Mesh;
   portalMeshes: THREE.Object3D[];
   elevatorDoors: ElevatorDoorRig[];
+  swingDoors: SwingDoorRig[];
   walls: {
     north: THREE.Group;
     south: THREE.Group;
@@ -34,6 +50,8 @@ export interface BuiltRoomShell {
     sw: THREE.Group;
     se: THREE.Group;
   };
+  setWallOpacity: (side: 'north' | 'south' | 'west' | 'east', alpha: number) => void;
+  setCornerOpacity: (corner: 'nw' | 'ne' | 'sw' | 'se', alpha: number) => void;
   dispose: () => void;
 }
 
@@ -72,6 +90,7 @@ export function buildIsoRoomShell(
   const localTextures: THREE.Texture[] = [];
   const portalMeshes: THREE.Object3D[] = [];
   const elevatorDoors: ElevatorDoorRig[] = [];
+  const swingDoors: SwingDoorRig[] = [];
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     geos.push(g);
@@ -495,18 +514,34 @@ export function buildIsoRoomShell(
     };
 
     // Multi-part architectural door leaf builder (wood paneled OR glazed storefront)
+    // All non-elevator doors start CLOSED (rotation.y = 0) and swing open dynamically when a player walks through
     const addArchitecturalDoorLeaf = (
       hingeX: number,
       leafW: number,
       leafH: number,
       swingSignX: 1 | -1,
-      openAngle: number,
+      maxOpenAngle: number,
       style: 'wood' | 'glazed',
+      portalRef?: RoomPortal,
+      leafRigList?: SwingDoorLeafRig[],
     ) => {
       if (leafW <= 0.15 || leafH <= 0.15) return;
       const pivot = new THREE.Group();
       pivot.position.set(hingeX, 0, 0);
-      pivot.rotation.y = -insideSign * swingSignX * openAngle;
+      pivot.rotation.y = 0; // Start completely closed
+
+      const openRotationY = -insideSign * swingSignX * maxOpenAngle;
+      if (leafRigList) {
+        leafRigList.push({ pivot, openRotationY });
+      }
+
+      const tagInteractive = (mesh: THREE.Mesh) => {
+        if (portalRef && portalRef.targetRoomId !== spec.id) {
+          mesh.userData.portal = portalRef;
+          mesh.layers.enable(1);
+          portalMeshes.push(mesh);
+        }
+      };
 
       const midX = swingSignX * (leafW / 2);
       const leafThick = 0.11;
@@ -524,6 +559,7 @@ export function buildIsoRoomShell(
           const mesh = new THREE.Mesh(g, mat);
           mesh.position.set(px, py, 0);
           mesh.castShadow = !isCutawayFront;
+          tagInteractive(mesh);
           pivot.add(mesh);
         };
 
@@ -541,6 +577,7 @@ export function buildIsoRoomShell(
         for (const side of [-1, 1]) {
           const bar = new THREE.Mesh(barGeo, mats.champagneMetal);
           bar.position.set(barX, barY, side * (leafThick / 2 + 0.065));
+          tagInteractive(bar);
           pivot.add(bar);
         }
       } else {
@@ -550,6 +587,7 @@ export function buildIsoRoomShell(
         body.position.set(midX, leafH / 2, 0);
         body.castShadow = !isCutawayFront;
         body.receiveShadow = true;
+        tagInteractive(body);
         pivot.add(body);
 
         // Recessed architectural molding reveal frame on both sides
@@ -557,11 +595,13 @@ export function buildIsoRoomShell(
           const insetG = trackGeo(new THREE.BoxGeometry(leafW - 0.3, leafH - 0.65, leafThick + 0.025));
           const insetM = new THREE.Mesh(insetG, mats.doorFrame);
           insetM.position.set(midX, leafH / 2 + 0.08, 0);
+          tagInteractive(insetM);
           pivot.add(insetM);
 
           const innerG = trackGeo(new THREE.BoxGeometry(leafW - 0.4, leafH - 0.75, leafThick + 0.035));
           const innerM = new THREE.Mesh(innerG, mats.doorLeaf);
           innerM.position.set(midX, leafH / 2 + 0.08, 0);
+          tagInteractive(innerM);
           pivot.add(innerM);
         }
 
@@ -570,6 +610,7 @@ export function buildIsoRoomShell(
         const kickGeo = trackGeo(new THREE.BoxGeometry(leafW - 0.06, kickH, leafThick + 0.015));
         const kick = new THREE.Mesh(kickGeo, mats.champagneMetal);
         kick.position.set(midX, kickH / 2, 0);
+        tagInteractive(kick);
         pivot.add(kick);
 
         // Champagne lever handle & backplate
@@ -578,11 +619,13 @@ export function buildIsoRoomShell(
         const plateGeo = trackGeo(new THREE.BoxGeometry(0.07, 0.24, leafThick + 0.03));
         const plate = new THREE.Mesh(plateGeo, mats.champagneMetal);
         plate.position.set(hX, hY, 0);
+        tagInteractive(plate);
         pivot.add(plate);
 
         const leverGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.035, 0.22));
         const lever = new THREE.Mesh(leverGeo, mats.champagneMetal);
         lever.position.set(hX - swingSignX * 0.06, hY, 0);
+        tagInteractive(lever);
         pivot.add(lever);
       }
 
@@ -956,24 +999,38 @@ export function buildIsoRoomShell(
           wg.add(doorOpenMesh);
         }
 
+        const doorLeaves: SwingDoorLeafRig[] = [];
         if (isMainEntrance) {
-          // 4 monumental glazed vestibule doors (L1 North) parted gracefully
+          // 4 monumental glazed vestibule doors (L1 North) seated cleanly closed
           const clearW = p.width - (jambW + 0.14) * 2;
-          const leafW = clearW / 4 - 0.06;
-          addArchitecturalDoorLeaf(start + jambW + 0.14, leafW, leafRenderH, 1, 0.68, 'glazed');
-          addArchitecturalDoorLeaf(start + jambW + 0.14 + clearW * 0.5, leafW, leafRenderH, -1, 0.32, 'glazed');
-          addArchitecturalDoorLeaf(start + jambW + 0.14 + clearW * 0.5, leafW, leafRenderH, 1, 0.32, 'glazed');
-          addArchitecturalDoorLeaf(end - jambW - 0.14, leafW, leafRenderH, -1, 0.68, 'glazed');
+          const leafW = clearW / 4 - 0.03;
+          addArchitecturalDoorLeaf(start + jambW + 0.14 + 0.015, leafW, leafRenderH, 1, 1.32, 'glazed', p, doorLeaves);
+          addArchitecturalDoorLeaf(start + jambW + 0.14 + clearW * 0.5 - 0.015, leafW, leafRenderH, -1, 1.32, 'glazed', p, doorLeaves);
+          addArchitecturalDoorLeaf(start + jambW + 0.14 + clearW * 0.5 + 0.015, leafW, leafRenderH, 1, 1.32, 'glazed', p, doorLeaves);
+          addArchitecturalDoorLeaf(end - jambW - 0.14 - 0.015, leafW, leafRenderH, -1, 1.32, 'glazed', p, doorLeaves);
         } else if (p.isDouble) {
-          const leafW = Math.min(2.6, (p.width - jambW * 2 - 0.08) / 2);
+          // Exact twin flush leaves meeting cleanly at center when closed
+          const leafW = Math.max(0.75, (p.width - jambW * 2 - 0.06) / 2);
           const style: 'wood' | 'glazed' =
             isWingDoor || spec.kind === 'shop' || spec.floorId === 'LL' ? 'glazed' : 'wood';
-          addArchitecturalDoorLeaf(start + jambW, leafW, leafRenderH, 1, 0.62, style);
-          addArchitecturalDoorLeaf(end - jambW, leafW, leafRenderH, -1, 0.62, style);
+          addArchitecturalDoorLeaf(start + jambW + 0.02, leafW, leafRenderH, 1, 1.32, style, p, doorLeaves);
+          addArchitecturalDoorLeaf(end - jambW - 0.02, leafW, leafRenderH, -1, 1.32, style, p, doorLeaves);
         } else {
           const leafW = Math.max(0.85, p.width - jambW * 2 - 0.04);
           const style: 'wood' | 'glazed' = spec.kind === 'shop' || spec.floorId === 'LL' ? 'glazed' : 'wood';
-          addArchitecturalDoorLeaf(start + jambW, leafW, leafRenderH, 1, 0.58, style);
+          addArchitecturalDoorLeaf(start + jambW + 0.02, leafW, leafRenderH, 1, 1.32, style, p, doorLeaves);
+        }
+
+        if (doorLeaves.length > 0) {
+          swingDoors.push({
+            portalId: p.id,
+            wall: wallSide,
+            x: p.x,
+            z: p.z,
+            width: p.width,
+            leaves: doorLeaves,
+            openAmount: 0,
+          });
         }
       }
 
@@ -1231,13 +1288,111 @@ export function buildIsoRoomShell(
     group.add(lineMesh);
   }
 
+  // ── 8. Per-Wall & Per-Corner Smooth Fade Isolation ──
+  // Clone shared materials once per wall/corner group so smooth cutaway fades
+  // never leak across opposite walls and dispose cleanly on room exit.
+  const preserveInstanceMats = new Set<THREE.Material>(
+    elevatorDoors.map((e) => e.displayMat),
+  );
+
+  interface FadeEntry {
+    mat: THREE.Material;
+    baseOpacity: number;
+    baseTransparent: boolean;
+    baseDepthWrite: boolean;
+  }
+
+  const prepareFadeGroup = (targetGroup: THREE.Group) => {
+    const cloneMap = new Map<THREE.Material, THREE.Material>();
+    const entries: FadeEntry[] = [];
+    const seen = new Set<THREE.Material>();
+
+    const mapSingle = (src: THREE.Material): THREE.Material => {
+      if (preserveInstanceMats.has(src)) {
+        if (!seen.has(src)) {
+          seen.add(src);
+          entries.push({
+            mat: src,
+            baseOpacity: src.opacity,
+            baseTransparent: src.transparent,
+            baseDepthWrite: src.depthWrite,
+          });
+        }
+        return src;
+      }
+      let cloned = cloneMap.get(src);
+      if (!cloned) {
+        cloned = src.clone();
+        cloneMap.set(src, cloned);
+        localMats.push(cloned);
+        entries.push({
+          mat: cloned,
+          baseOpacity: cloned.opacity,
+          baseTransparent: cloned.transparent,
+          baseDepthWrite: cloned.depthWrite,
+        });
+      }
+      return cloned;
+    };
+
+    targetGroup.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (!obj.visible) return;
+      if (Array.isArray(obj.material)) {
+        obj.material = obj.material.map(mapSingle);
+      } else if (obj.material) {
+        if (obj.material.visible === false) return;
+        obj.material = mapSingle(obj.material);
+      }
+    });
+
+    let lastAlpha = 1;
+    return (rawAlpha: number) => {
+      const alpha = THREE.MathUtils.clamp(rawAlpha, 0, 1);
+      targetGroup.visible = alpha > 0.04;
+      if (Math.abs(alpha - lastAlpha) < 0.002) return;
+      lastAlpha = alpha;
+      const isOpaque = alpha >= 0.992;
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const nextTransparent = isOpaque ? entry.baseTransparent : true;
+        if (entry.mat.transparent !== nextTransparent) {
+          entry.mat.transparent = nextTransparent;
+          entry.mat.needsUpdate = true;
+        }
+        entry.mat.opacity = isOpaque ? entry.baseOpacity : entry.baseOpacity * alpha;
+        entry.mat.depthWrite = isOpaque
+          ? entry.baseDepthWrite
+          : alpha > 0.72
+            ? entry.baseDepthWrite
+            : false;
+      }
+    };
+  };
+
+  const wallFaders = {
+    north: prepareFadeGroup(walls.north),
+    south: prepareFadeGroup(walls.south),
+    west: prepareFadeGroup(walls.west),
+    east: prepareFadeGroup(walls.east),
+  };
+  const cornerFaders = {
+    nw: prepareFadeGroup(corners.nw),
+    ne: prepareFadeGroup(corners.ne),
+    sw: prepareFadeGroup(corners.sw),
+    se: prepareFadeGroup(corners.se),
+  };
+
   return {
     group,
     floorMesh,
     portalMeshes,
     elevatorDoors,
+    swingDoors,
     walls,
     corners,
+    setWallOpacity: (side, alpha) => wallFaders[side](alpha),
+    setCornerOpacity: (corner, alpha) => cornerFaders[corner](alpha),
     dispose: () => {
       geos.forEach((g) => g.dispose());
       localMats.forEach((m) => m.dispose());

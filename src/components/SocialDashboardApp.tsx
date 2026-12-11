@@ -23,6 +23,7 @@ import {
 import {
   ACHIEVEMENTS_CATALOG,
   ActivityLogEntry,
+  AgeTier,
   AppNotification,
   AppSettingsState,
   AvatarLoadout,
@@ -54,11 +55,14 @@ interface SocialDashboardAppProps {
   onChangeSubView: (v: SocialSubView) => void;
   sessionId: string;
   isGuest: boolean;
+  ageTier: AgeTier;
   email: string;
   loadout: AvatarLoadout;
   bio: string;
   progression: PlayerProgression;
   assignedLoftId: string | null;
+  freeRoomsCount: number;
+  lobbyQueuePosition: number;
   ownedFurnitureIds: string[];
   friends: string[];
   friendRequests: FriendRequestRecord[];
@@ -104,11 +108,14 @@ export const SocialDashboardApp: React.FC<SocialDashboardAppProps> = ({
   onChangeSubView,
   sessionId,
   isGuest,
+  ageTier,
   email,
   loadout,
   bio,
   progression,
   assignedLoftId,
+  freeRoomsCount,
+  lobbyQueuePosition,
   ownedFurnitureIds,
   friends,
   friendRequests,
@@ -435,7 +442,11 @@ export const SocialDashboardApp: React.FC<SocialDashboardAppProps> = ({
                       )}
                     </div>
                     <p className="text-xs font-mono text-[#68707D]">
-                      @{loadout.handle} · Assigned Loft {assignedLoftId || 'L3-R1'}
+                      @{loadout.handle} ·{' '}
+                      {assignedLoftId
+                        ? `Assigned Loft ${assignedLoftId} (${freeRoomsCount}/140 AVAILABLE)`
+                        : `Main Lobby Queue #${Math.max(1, lobbyQueuePosition)} · 0/140 AVAILABLE`}{' '}
+                      · {ageTier}
                     </p>
                   </div>
                 </div>
@@ -510,7 +521,7 @@ export const SocialDashboardApp: React.FC<SocialDashboardAppProps> = ({
                 >
                   <p className="text-[11px] font-mono text-[#2BA866]">VERIFIED</p>
                   <p className="mt-1 font-display text-lg font-bold text-[#181A1F]">
-                    {progression.verified ? 'Active' : 'Standard'}
+                    {isGuest || !progression.verified ? 'Standard' : 'Active'}
                   </p>
                   <p className="mt-1 text-xs text-[#68707D]">Account trust</p>
                 </button>
@@ -1154,6 +1165,7 @@ export const SocialDashboardApp: React.FC<SocialDashboardAppProps> = ({
               handle={loadout.handle}
               email={email}
               isGuest={isGuest}
+              ageTier={ageTier}
               blockedIds={blockedIds}
               allPeers={allPeers}
               settings={settings}

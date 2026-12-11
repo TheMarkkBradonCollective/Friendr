@@ -3,9 +3,11 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
+  AvatarEmoteId,
   AvatarLoadout,
   CameraViewMode,
   ContextualInteraction,
+  DoorTransitEvent,
   ElevatorTransitState,
   IsoZoomPreset,
   PeerAvatarState,
@@ -17,7 +19,9 @@ import { FloorId } from '../data/promenadeSpec';
 import { RoomPortal, RoomShellSpec } from '../data/roomShells';
 import {
   FashionDollRig,
+  applyFashionDollEmote,
   createFashionDollAvatar,
+  resetFashionDollEmotePose,
   setFashionDollPose,
   updateFashionDollVoiceVisual,
 } from '../three/fashionDollBuilder';
@@ -53,8 +57,16 @@ interface IsoRoomViewportProps {
   mobileMoveVec: { x: number; z: number };
   elevatorFloorMap: Record<string, FloorId>;
   elevatorTransit: Record<string, ElevatorTransitState>;
+  doorTransitEvents?: DoorTransitEvent[];
+  activeEmote?: AvatarEmoteId | null;
+  emoteStartedAt?: number;
   onCallElevator: (elevatorId: string, floorId: FloorId) => void;
   onEnterPortal: (portal: RoomPortal) => void;
+  canEnterPortal?: (portal: RoomPortal) => { allowed: boolean; reason?: string };
+  onPortalBlocked?: (portal: RoomPortal, reason: string) => void;
+  onDoorTransit?: (event: Omit<DoorTransitEvent, 'peerId' | 'timestamp'>) => void;
+  onDoubleTapSelf?: (screenX: number, screenY: number) => void;
+  onClearEmote?: () => void;
   onNearbyPortalChange: (portal: RoomPortal | null) => void;
   onAvatarCoordsChange: (coords: { x: number; z: number; yaw: number; isMoving: boolean; isSitting?: boolean }) => void;
   onSelectPeer: (peer: PeerAvatarState) => void;
@@ -123,8 +135,16 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
   mobileMoveVec,
   elevatorFloorMap,
   elevatorTransit,
+  doorTransitEvents = [],
+  activeEmote = null,
+  emoteStartedAt = 0,
   onCallElevator,
   onEnterPortal,
+  canEnterPortal,
+  onPortalBlocked,
+  onDoorTransit,
+  onDoubleTapSelf,
+  onClearEmote,
   onNearbyPortalChange,
   onAvatarCoordsChange,
   onSelectPeer,
@@ -137,6 +157,12 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [peerLabels, setPeerLabels] = useState<PeerLabelOverlay[]>([]);
+  const [blockedTapRipple, setBlockedTapRipple] = useState<{
+    x: number;
+    y: number;
+    id: number;
+  } | null>(null);
+  const blockedRippleTimerRef = useRef<number | null>(null);
 
   const propsRef = useRef({
     roomSpec,
@@ -160,8 +186,16 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     mobileMoveVec,
     elevatorFloorMap,
     elevatorTransit,
+    doorTransitEvents,
+    activeEmote,
+    emoteStartedAt,
     onCallElevator,
     onEnterPortal,
+    canEnterPortal,
+    onPortalBlocked,
+    onDoorTransit,
+    onDoubleTapSelf,
+    onClearEmote,
     onNearbyPortalChange,
     onAvatarCoordsChange,
     onSelectPeer,
@@ -193,8 +227,16 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     mobileMoveVec,
     elevatorFloorMap,
     elevatorTransit,
+    doorTransitEvents,
+    activeEmote,
+    emoteStartedAt,
     onCallElevator,
     onEnterPortal,
+    canEnterPortal,
+    onPortalBlocked,
+    onDoorTransit,
+    onDoubleTapSelf,
+    onClearEmote,
     onNearbyPortalChange,
     onAvatarCoordsChange,
     onSelectPeer,
@@ -357,7 +399,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     destRing.visible = false;
     scene.add(destRing);
 
-    // Peer rigs map
+    // Peer rigs map (supports smooth door walk-in and walk-out visibility for other players)
     const peerRigs = new Map<
       string,
       {
@@ -368,6 +410,10 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         targetYaw: number;
         isMoving: boolean;
         peer: PeerAvatarState;
+        departingPortal: RoomPortal | null;
+        departingUntil: number;
+        enteringDoorId: string | null;
+        enteringUntil: number;
       }
     >();
 
@@ -392,6 +438,8 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       destX: null as number | null,
       destZ: null as number | null,
       pendingPortal: null as RoomPortal | null,
+      transitingPortal: null as RoomPortal | null,
+      enteringDoorId: null as string | null,
       lastNearbyId: null as string | null,
       lastReport: 0,
       lastLabelReport: 0,
@@ -401,8 +449,69 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
 
     const keys: Record<string, boolean> = {};
     let pointerDownPos = { x: 0, y: 0 };
+    let lastTap: {
+      kind: 'portal' | 'furniture' | 'peer' | 'self';
+      targetId: string;
+      time: number;
+      x: number;
+      y: number;
+    } | null = null;
     const raycaster = new THREE.Raycaster();
     raycaster.layers.set(1);
+
+    function getPortalPoint(portal: RoomPortal, inset: number) {
+      return {
+        x:
+          portal.wall === 'west'
+            ? portal.x + inset
+            : portal.wall === 'east'
+              ? portal.x - inset
+              : portal.x,
+        z:
+          portal.wall === 'north'
+            ? portal.z + inset
+            : portal.wall === 'south'
+              ? portal.z - inset
+              : portal.z,
+      };
+    }
+
+    function getPortalThroughPoint(portal: RoomPortal) {
+      return getPortalPoint(portal, -0.2);
+    }
+
+    function getPortalInwardYaw(portal: RoomPortal): number {
+      if (portal.wall === 'north') return 0;
+      if (portal.wall === 'south') return Math.PI;
+      if (portal.wall === 'west') return Math.PI / 2;
+      return -Math.PI / 2;
+    }
+
+    function getPortalOutwardYaw(portal: RoomPortal): number {
+      if (portal.wall === 'north') return Math.PI;
+      if (portal.wall === 'south') return 0;
+      if (portal.wall === 'west') return -Math.PI / 2;
+      return Math.PI / 2;
+    }
+
+    function findNearestSwingPortal(
+      spec: RoomShellSpec,
+      px: number,
+      pz: number,
+      maxDist: number,
+    ): RoomPortal | null {
+      let best: RoomPortal | null = null;
+      let bestD2 = maxDist * maxDist;
+      for (const pt of spec.portals) {
+        if (pt.isElevator) continue;
+        const d2 = (px - pt.x) ** 2 + (pz - pt.z) ** 2;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = pt;
+        }
+      }
+      return best;
+    }
 
     function rebuildLocalAvatar(nextLoadout: AvatarLoadout) {
       scene.remove(localAvatar.group);
@@ -415,9 +524,41 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     }
 
     function syncPeers(peers: PeerAvatarState[], muted: string[]) {
+      const now = performance.now();
+      const recentEvents = propsRef.current.doorTransitEvents || [];
       const incomingIds = new Set(peers.map((p) => p.id));
+
       for (const [id, entry] of peerRigs.entries()) {
         if (!incomingIds.has(id)) {
+          if (entry.departingPortal) continue;
+          // Check if peer just exited through a regular door in this room so others watch them walk through
+          const exitEv = recentEvents.find(
+            (ev) =>
+              ev.peerId === id &&
+              ev.roomId === activeSpec.id &&
+              ev.phase === 'exiting' &&
+              Date.now() - ev.timestamp < 3000,
+          );
+          const exitPortal = exitEv
+            ? activeSpec.portals.find((pt) => pt.id === exitEv.portalId && !pt.isElevator) || null
+            : findNearestSwingPortal(
+                activeSpec,
+                entry.rig.group.position.x,
+                entry.rig.group.position.z,
+                3.6,
+              );
+
+          if (exitPortal) {
+            const thru = getPortalThroughPoint(exitPortal);
+            entry.departingPortal = exitPortal;
+            entry.departingUntil = now + 950;
+            entry.targetX = thru.x;
+            entry.targetZ = thru.z;
+            entry.targetYaw = getPortalOutwardYaw(exitPortal);
+            entry.isMoving = true;
+            continue;
+          }
+
           scene.remove(entry.rig.group);
           entry.rig.dispose();
           peerRigs.delete(id);
@@ -436,8 +577,37 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
             isLocal: false,
             peerId: p.id,
           });
-          rig.group.position.set(p.x, 0, p.z);
-          rig.group.rotation.y = p.yaw;
+
+          // If this is a newly arriving peer entering through a regular door, start them inside the doorway walking in
+          let startX = p.x;
+          let startZ = p.z;
+          let startYaw = p.yaw;
+          let enteringDoorId: string | null = null;
+          let enteringUntil = 0;
+
+          if (!existing) {
+            const enterEv = recentEvents.find(
+              (ev) =>
+                ev.peerId === p.id &&
+                ev.roomId === activeSpec.id &&
+                ev.phase === 'entering' &&
+                Date.now() - ev.timestamp < 3000,
+            );
+            const inPortal = enterEv
+              ? activeSpec.portals.find((pt) => pt.id === enterEv.portalId && !pt.isElevator) || null
+              : findNearestSwingPortal(activeSpec, p.x, p.z, 3.8);
+            if (inPortal) {
+              const doorPt = getPortalPoint(inPortal, -0.22);
+              startX = doorPt.x;
+              startZ = doorPt.z;
+              startYaw = getPortalInwardYaw(inPortal);
+              enteringDoorId = inPortal.id;
+              enteringUntil = now + 1050;
+            }
+          }
+
+          rig.group.position.set(startX, 0, startZ);
+          rig.group.rotation.y = startYaw;
           scene.add(rig.group);
           peerRigs.set(p.id, {
             rig,
@@ -445,10 +615,16 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
             targetX: p.x,
             targetZ: p.z,
             targetYaw: p.yaw,
-            isMoving: p.isMoving,
+            isMoving: p.isMoving || Boolean(enteringDoorId),
             peer: p,
+            departingPortal: null,
+            departingUntil: 0,
+            enteringDoorId,
+            enteringUntil,
           });
         } else {
+          existing.departingPortal = null;
+          existing.departingUntil = 0;
           existing.targetX = p.x;
           existing.targetZ = p.z;
           existing.targetYaw = p.yaw;
@@ -526,9 +702,11 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       requestRender();
     }
 
-    function updateDynamicWallCutaway() {
-      if (!currentShell) return;
-      const { walls, corners } = currentShell;
+    const wallAlpha = { north: 1, south: 1, west: 1, east: 1 };
+    const cornerAlpha = { nw: 1, ne: 1, sw: 1, se: 1 };
+
+    function updateDynamicWallCutaway(dt = 0.016, immediate = false): boolean {
+      if (!currentShell) return false;
       const view = propsRef.current.cameraView;
 
       let hideNorth = false;
@@ -537,7 +715,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       let hideEast = false;
 
       if (view === 'third-person') {
-        // Inside third-person view all 4 walls enclose the player; hide only if camera pushes right against a wall
+        // Inside third-person view all 4 walls enclose the player; fade only if camera pushes right against a wall
         const hw = activeSpec.width / 2;
         const hd = activeSpec.depth / 2;
         hideNorth = perspCam.position.z < -hd + 0.35;
@@ -558,7 +736,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           const threshold = 0.22;
 
           if (activeSpec.kind === 'roof') {
-            // Keep open glass East/West roof balustrades visible; hide tall North/South lift bulkheads when viewing from behind
+            // Keep open glass East/West roof balustrades visible; fade tall North/South lift bulkheads when viewing from behind
             hideSouth = nz > threshold;
             hideNorth = nz < -threshold;
           } else {
@@ -570,16 +748,52 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         }
       }
 
-      walls.north.visible = !hideNorth;
-      walls.south.visible = !hideSouth;
-      walls.west.visible = !hideWest;
-      walls.east.visible = !hideEast;
+      const wallTargets = {
+        north: hideNorth ? 0 : 1,
+        south: hideSouth ? 0 : 1,
+        west: hideWest ? 0 : 1,
+        east: hideEast ? 0 : 1,
+      };
+      const cornerTargets = {
+        nw: !hideNorth || !hideWest ? 1 : 0,
+        ne: !hideNorth || !hideEast ? 1 : 0,
+        sw: !hideSouth || !hideWest ? 1 : 0,
+        se: !hideSouth || !hideEast ? 1 : 0,
+      };
 
-      // Show a corner pier whenever at least one of its joining walls is visible
-      corners.nw.visible = walls.north.visible || walls.west.visible;
-      corners.ne.visible = walls.north.visible || walls.east.visible;
-      corners.sw.visible = walls.south.visible || walls.west.visible;
-      corners.se.visible = walls.south.visible || walls.east.visible;
+      let animating = false;
+      const dampRate = 14;
+      (['north', 'south', 'west', 'east'] as const).forEach((side) => {
+        const target = wallTargets[side];
+        if (immediate) {
+          wallAlpha[side] = target;
+        } else if (Math.abs(wallAlpha[side] - target) > 0.008) {
+          wallAlpha[side] = THREE.MathUtils.damp(wallAlpha[side], target, dampRate, dt);
+          if (Math.abs(wallAlpha[side] - target) <= 0.008) {
+            wallAlpha[side] = target;
+          } else {
+            animating = true;
+          }
+        }
+        currentShell?.setWallOpacity(side, wallAlpha[side]);
+      });
+
+      (['nw', 'ne', 'sw', 'se'] as const).forEach((corner) => {
+        const target = cornerTargets[corner];
+        if (immediate) {
+          cornerAlpha[corner] = target;
+        } else if (Math.abs(cornerAlpha[corner] - target) > 0.008) {
+          cornerAlpha[corner] = THREE.MathUtils.damp(cornerAlpha[corner], target, dampRate, dt);
+          if (Math.abs(cornerAlpha[corner] - target) <= 0.008) {
+            cornerAlpha[corner] = target;
+          } else {
+            animating = true;
+          }
+        }
+        currentShell?.setCornerOpacity(corner, cornerAlpha[corner]);
+      });
+
+      return animating;
     }
 
     function applyCameraMode(view: CameraViewMode, zoomPreset: IsoZoomPreset) {
@@ -654,7 +868,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         perspCam.position.set(0, h, 8);
         perspControls.update();
       }
-      updateDynamicWallCutaway();
+      updateDynamicWallCutaway(0, true);
       requestRender();
     }
 
@@ -776,25 +990,80 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
 
       const hw = Math.max(0.6, spec.width / 2 - 0.85);
       const hd = Math.max(0.6, spec.depth / 2 - 0.85);
-      avatarState.x = THREE.MathUtils.clamp(sx, -hw, hw);
-      avatarState.z = THREE.MathUtils.clamp(sz, -hd, hd);
-      avatarState.destX = null;
-      avatarState.destZ = null;
+      const clampedSx = THREE.MathUtils.clamp(sx, -hw, hw);
+      const clampedSz = THREE.MathUtils.clamp(sz, -hd, hd);
+
+      // Clear any departing peer animations from the previous room
+      for (const [id, entry] of peerRigs.entries()) {
+        if (entry.departingPortal) {
+          scene.remove(entry.rig.group);
+          entry.rig.dispose();
+          peerRigs.delete(id);
+        }
+      }
+
+      // If spawning next to a regular door, walk smoothly IN through the open doorway (visible to others too!)
+      const entryDoor =
+        spec.kind !== 'elevator' && spec.kind !== 'roof'
+          ? findNearestSwingPortal(spec, clampedSx, clampedSz, 4.2)
+          : null;
+
       avatarState.pendingPortal = null;
+      avatarState.transitingPortal = null;
       avatarState.lastNearbyId = null;
       avatarState.isSitting = false;
       setFashionDollPose(localAvatar, false);
       destRing.visible = false;
 
+      if (entryDoor) {
+        const startDoorPt = getPortalPoint(entryDoor, -0.22);
+        const clearPt = getPortalPoint(entryDoor, 2.25);
+        const destX =
+          entryDoor.wall === 'west'
+            ? Math.max(clampedSx, Math.min(hw, clearPt.x))
+            : entryDoor.wall === 'east'
+              ? Math.min(clampedSx, Math.max(-hw, clearPt.x))
+              : clampedSx;
+        const destZ =
+          entryDoor.wall === 'north'
+            ? Math.max(clampedSz, Math.min(hd, clearPt.z))
+            : entryDoor.wall === 'south'
+              ? Math.min(clampedSz, Math.max(-hd, clearPt.z))
+              : clampedSz;
+
+        avatarState.x = startDoorPt.x;
+        avatarState.z = startDoorPt.z;
+        avatarState.yaw = getPortalInwardYaw(entryDoor);
+        avatarState.destX = destX;
+        avatarState.destZ = destZ;
+        avatarState.enteringDoorId = entryDoor.id;
+        propsRef.current.onDoorTransit?.({
+          roomId: spec.id,
+          portalId: entryDoor.id,
+          phase: 'entering',
+          wall: entryDoor.wall,
+          doorX: entryDoor.x,
+          doorZ: entryDoor.z,
+        });
+      } else {
+        avatarState.x = clampedSx;
+        avatarState.z = clampedSz;
+        avatarState.destX = null;
+        avatarState.destZ = null;
+        avatarState.enteringDoorId = null;
+      }
+
       localAvatar.group.position.set(avatarState.x, 0, avatarState.z);
+      localAvatar.group.rotation.y = avatarState.yaw;
       syncElevatorDoors(0, true);
+      // Do NOT snap swing doors open — let entry door push inward smoothly with the player walking in!
       applyCameraMode(propsRef.current.cameraView, propsRef.current.isoZoomPreset);
       propsRef.current.onNearbyPortalChange(null);
       propsRef.current.onAvatarCoordsChange({
         x: avatarState.x,
         z: avatarState.z,
         yaw: avatarState.yaw,
-        isMoving: false,
+        isMoving: Boolean(entryDoor),
         isSitting: false,
       });
       requestRender();
@@ -804,10 +1073,10 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       const p = propsRef.current;
       const tr = p.elevatorTransit[elevatorId];
       if (activeSpec.kind === 'elevator') {
-        return !tr?.isMoving && (tr?.doorsOpen ?? true);
+        return !tr?.isMoving && Boolean(tr?.doorsOpen);
       }
       const liftFloor = p.elevatorFloorMap[elevatorId] || 'LL';
-      return liftFloor === activeSpec.floorId && !tr?.isMoving && (tr?.doorsOpen ?? true);
+      return liftFloor === activeSpec.floorId && !tr?.isMoving && Boolean(tr?.doorsOpen);
     }
 
     function syncElevatorDoors(dt: number, immediate = false): boolean {
@@ -848,6 +1117,66 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       return animating;
     }
 
+    function syncSwingDoors(dt: number, immediate = false): boolean {
+      if (!currentShell || currentShell.swingDoors.length === 0) return false;
+      const nowPerf = performance.now();
+      const nowEpoch = Date.now();
+      const openDoorIds = new Set<string>();
+
+      // Local player actively walking through or entering a door
+      if (avatarState.transitingPortal && !avatarState.transitingPortal.isElevator) {
+        openDoorIds.add(avatarState.transitingPortal.id);
+      }
+      if (avatarState.pendingPortal && !avatarState.pendingPortal.isElevator) {
+        const pt = avatarState.pendingPortal;
+        if (Math.hypot(avatarState.x - pt.x, avatarState.z - pt.z) < 2.05) {
+          openDoorIds.add(pt.id);
+        }
+      }
+      if (avatarState.enteringDoorId) {
+        openDoorIds.add(avatarState.enteringDoorId);
+      }
+
+      // Remote peers walking in or out through doors
+      for (const entry of peerRigs.values()) {
+        if (entry.departingPortal) {
+          openDoorIds.add(entry.departingPortal.id);
+        }
+        if (entry.enteringDoorId && nowPerf < entry.enteringUntil) {
+          openDoorIds.add(entry.enteringDoorId);
+        }
+      }
+
+      // Recent remote door transit broadcasts for this room
+      const events = propsRef.current.doorTransitEvents || [];
+      for (const ev of events) {
+        if (ev.roomId === activeSpec.id && nowEpoch - ev.timestamp < 1150) {
+          openDoorIds.add(ev.portalId);
+        }
+      }
+
+      let animating = false;
+      for (const rig of currentShell.swingDoors) {
+        const target = openDoorIds.has(rig.portalId) ? 1 : 0;
+        if (immediate) {
+          rig.openAmount = target;
+        } else if (Math.abs(rig.openAmount - target) > 0.004) {
+          // Brisk push-open ahead of walking avatar, smooth architectural door-closer behind them
+          const speed = target > rig.openAmount ? 11.5 : 4.6;
+          rig.openAmount = THREE.MathUtils.damp(rig.openAmount, target, speed, dt);
+          if (Math.abs(rig.openAmount - target) <= 0.004) {
+            rig.openAmount = target;
+          } else {
+            animating = true;
+          }
+        }
+        for (const leaf of rig.leaves) {
+          leaf.pivot.rotation.y = leaf.openRotationY * rig.openAmount;
+        }
+      }
+      return animating;
+    }
+
     function updateActiveSpecPortals(nextSpec: RoomShellSpec) {
       activeSpec = nextSpec;
       if (currentShell) {
@@ -864,24 +1193,23 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     }
 
     function walkToPortal(portal: RoomPortal) {
-      const inset = 1.15;
-      const px =
-        portal.wall === 'west'
-          ? portal.x + inset
-          : portal.wall === 'east'
-            ? portal.x - inset
-            : portal.x;
-      const pz =
-        portal.wall === 'north'
-          ? portal.z + inset
-          : portal.wall === 'south'
-            ? portal.z - inset
-            : portal.z;
-
-      avatarState.destX = px;
-      avatarState.destZ = pz;
+      if (!portal.isElevator && propsRef.current.canEnterPortal) {
+        const access = propsRef.current.canEnterPortal(portal);
+        if (!access.allowed) {
+          avatarState.pendingPortal = null;
+          avatarState.transitingPortal = null;
+          propsRef.current.onPortalBlocked?.(portal, access.reason || 'This door is locked.');
+          requestRender();
+          return;
+        }
+      }
+      const pt = getPortalPoint(portal, 1.15);
+      avatarState.destX = pt.x;
+      avatarState.destZ = pt.z;
       avatarState.pendingPortal = portal;
-      destRing.position.set(px, 0.05, pz);
+      avatarState.transitingPortal = null;
+      avatarState.enteringDoorId = null;
+      destRing.position.set(pt.x, 0.05, pt.z);
       destRing.visible = true;
       requestRender();
     }
@@ -953,6 +1281,8 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         avatarState.destX = null;
         avatarState.destZ = null;
         avatarState.pendingPortal = null;
+        avatarState.transitingPortal = null;
+        avatarState.enteringDoorId = null;
         destRing.visible = false;
 
         const len = Math.hypot(keyF, keyR);
@@ -960,6 +1290,28 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         const nr = keyR / len;
         vx = (_forward.x * nf + _right.x * nr) * speed;
         vz = (_forward.z * nf + _right.z * nr) * speed;
+      } else if (avatarState.transitingPortal) {
+        const portal = avatarState.transitingPortal;
+        const thru = getPortalThroughPoint(portal);
+        const dx = thru.x - avatarState.x;
+        const dz = thru.z - avatarState.z;
+        const dist = Math.hypot(dx, dz);
+        const doorRig = currentShell?.swingDoors.find((d) => d.portalId === portal.id);
+        const doorOpenEnough = !doorRig || doorRig.openAmount >= 0.48;
+
+        if (dist < 0.28 && doorOpenEnough) {
+          avatarState.transitingPortal = null;
+          avatarState.destX = null;
+          avatarState.destZ = null;
+          p.onEnterPortal(portal);
+        } else if (dist >= 0.28) {
+          const transitSpeed = Math.min(speed, 7.5);
+          vx = (dx / dist) * transitSpeed;
+          vz = (dz / dist) * transitSpeed;
+        } else {
+          // Wait briefly for door leaf to swing open before completing transition
+          active = true;
+        }
       } else if (avatarState.destX !== null && avatarState.destZ !== null) {
         const dx = avatarState.destX - avatarState.x;
         const dz = avatarState.destZ - avatarState.z;
@@ -969,16 +1321,45 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           avatarState.z = avatarState.destZ;
           avatarState.destX = null;
           avatarState.destZ = null;
+          avatarState.enteringDoorId = null;
           destRing.visible = false;
 
           if (avatarState.pendingPortal) {
             const portalToEnter = avatarState.pendingPortal;
             avatarState.pendingPortal = null;
-            p.onEnterPortal(portalToEnter);
+            if (portalToEnter.isElevator) {
+              p.onEnterPortal(portalToEnter);
+            } else {
+              // Step visibly THROUGH the open doorway frame before transitioning rooms
+              avatarState.transitingPortal = portalToEnter;
+              p.onDoorTransit?.({
+                roomId: activeSpec.id,
+                portalId: portalToEnter.id,
+                phase: 'exiting',
+                wall: portalToEnter.wall,
+                doorX: portalToEnter.x,
+                doorZ: portalToEnter.z,
+              });
+              active = true;
+            }
           }
         } else {
-          vx = (dx / dist) * speed;
-          vz = (dz / dist) * speed;
+          if (avatarState.enteringDoorId) {
+            const entryRig = currentShell?.swingDoors.find(
+              (d) => d.portalId === avatarState.enteringDoorId,
+            );
+            // Let door begin pushing inward just ahead of avatar so they push the leaf instead of clipping through
+            if (entryRig && entryRig.openAmount < 0.24) {
+              active = true;
+            } else {
+              const walkSpeed = Math.min(speed, 6.2);
+              vx = (dx / dist) * walkSpeed;
+              vz = (dz / dist) * walkSpeed;
+            }
+          } else {
+            vx = (dx / dist) * speed;
+            vz = (dz / dist) * speed;
+          }
         }
       }
 
@@ -988,11 +1369,23 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           setFashionDollPose(localAvatar, false);
           p.onStandUp?.();
         }
+        if (p.activeEmote) {
+          resetFashionDollEmotePose(localAvatar);
+          p.onClearEmote?.();
+        }
         avatarState.isMoving = true;
         const hw = Math.max(0.6, activeSpec.width / 2 - 0.85);
         const hd = Math.max(0.6, activeSpec.depth / 2 - 0.85);
-        avatarState.x = THREE.MathUtils.clamp(avatarState.x + vx * dt, -hw, hw);
-        avatarState.z = THREE.MathUtils.clamp(avatarState.z + vz * dt, -hd, hd);
+        const nextX = avatarState.x + vx * dt;
+        const nextZ = avatarState.z + vz * dt;
+        if (avatarState.transitingPortal || avatarState.enteringDoorId) {
+          // Allow walking right through the doorway opening without wall clamp clipping them back
+          avatarState.x = THREE.MathUtils.clamp(nextX, -activeSpec.width / 2 - 0.4, activeSpec.width / 2 + 0.4);
+          avatarState.z = THREE.MathUtils.clamp(nextZ, -activeSpec.depth / 2 - 0.4, activeSpec.depth / 2 + 0.4);
+        } else {
+          avatarState.x = THREE.MathUtils.clamp(nextX, -hw, hw);
+          avatarState.z = THREE.MathUtils.clamp(nextZ, -hd, hd);
+        }
         localAvatar.group.position.set(avatarState.x, 0, avatarState.z);
 
         const targetYaw = Math.atan2(vx, vz);
@@ -1002,19 +1395,42 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         avatarState.yaw += diff * Math.min(1, 14 * dt);
         localAvatar.group.rotation.y = avatarState.yaw;
 
+        resetFashionDollEmotePose(localAvatar);
         localAvatar.walkPhase += dt * 11;
         const swing = Math.sin(localAvatar.walkPhase) * 0.55;
         localAvatar.leftLeg.rotation.x = swing;
         localAvatar.rightLeg.rotation.x = -swing;
         localAvatar.leftArm.rotation.x = -swing * 0.7;
-        localAvatar.rightArm.rotation.x = swing * 0.7;
+
+        // Subtle forward hand-push animation while pushing a door inward
+        const pushingDoorId = avatarState.enteringDoorId || avatarState.transitingPortal?.id;
+        const pushingRig = pushingDoorId
+          ? currentShell?.swingDoors.find((d) => d.portalId === pushingDoorId)
+          : null;
+        if (pushingRig && pushingRig.openAmount < 0.88) {
+          localAvatar.rightArm.rotation.x = -1.12;
+        } else {
+          localAvatar.rightArm.rotation.x = swing * 0.7;
+        }
 
         active = true;
       } else {
         avatarState.isMoving = false;
-        if (avatarState.isSitting) {
+        if (p.activeEmote) {
+          const elapsed = Math.max(0, (Date.now() - (p.emoteStartedAt || Date.now())) / 1000);
+          const timedDuration = p.activeEmote === 'dance' ? Infinity : p.activeEmote === 'bow' ? 2.3 : 3.2;
+          if (elapsed > timedDuration) {
+            resetFashionDollEmotePose(localAvatar);
+            p.onClearEmote?.();
+          } else {
+            applyFashionDollEmote(localAvatar, p.activeEmote, elapsed, avatarState.isSitting);
+            active = true;
+          }
+        } else if (avatarState.isSitting) {
           setFashionDollPose(localAvatar, true);
         } else {
+          resetFashionDollEmotePose(localAvatar);
+          localAvatar.bodyRoot.position.y = 0;
           localAvatar.leftLeg.rotation.x = THREE.MathUtils.damp(localAvatar.leftLeg.rotation.x, 0, 12, dt);
           localAvatar.rightLeg.rotation.x = THREE.MathUtils.damp(localAvatar.rightLeg.rotation.x, 0, 12, dt);
           localAvatar.leftArm.rotation.x = THREE.MathUtils.damp(localAvatar.leftArm.rotation.x, 0, 12, dt);
@@ -1023,15 +1439,34 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         }
       }
 
-      // Smoothly animate peer avatars
-      for (const entry of peerRigs.values()) {
+      // Smoothly animate peer avatars (including visible walk-out / walk-in through doors & emotes!)
+      const nowPerf = performance.now();
+      const finishedDepartIds: string[] = [];
+      for (const [peerId, entry] of peerRigs.entries()) {
+        if (entry.enteringDoorId && nowPerf > entry.enteringUntil) {
+          entry.enteringDoorId = null;
+        }
+
         const dx = entry.targetX - entry.rig.group.position.x;
         const dz = entry.targetZ - entry.rig.group.position.z;
-        if (Math.abs(dx) > 0.02 || Math.abs(dz) > 0.02) {
+        const dist = Math.hypot(dx, dz);
+
+        if (entry.departingPortal) {
+          if (dist < 0.25 || nowPerf > entry.departingUntil) {
+            finishedDepartIds.push(peerId);
+            continue;
+          }
+          const departSpeed = 7.5;
+          const stepDist = Math.min(dist, departSpeed * dt);
+          entry.rig.group.position.x += (dx / dist) * stepDist;
+          entry.rig.group.position.z += (dz / dist) * stepDist;
+          active = true;
+        } else if (Math.abs(dx) > 0.02 || Math.abs(dz) > 0.02) {
           entry.rig.group.position.x += THREE.MathUtils.damp(0, dx, 8, dt);
           entry.rig.group.position.z += THREE.MathUtils.damp(0, dz, 8, dt);
           active = true;
         }
+
         let dyaw = entry.targetYaw - entry.rig.group.rotation.y;
         while (dyaw > Math.PI) dyaw -= Math.PI * 2;
         while (dyaw < -Math.PI) dyaw += Math.PI * 2;
@@ -1039,7 +1474,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           entry.rig.group.rotation.y += dyaw * Math.min(1, 10 * dt);
           active = true;
         }
-        if (entry.isMoving || Math.hypot(dx, dz) > 0.15) {
+        if (entry.departingPortal || entry.isMoving || dist > 0.15) {
           setFashionDollPose(entry.rig, false);
           entry.rig.walkPhase += dt * 10;
           const s = Math.sin(entry.rig.walkPhase) * 0.5;
@@ -1047,6 +1482,10 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           entry.rig.rightLeg.rotation.x = -s;
           entry.rig.leftArm.rotation.x = -s * 0.65;
           entry.rig.rightArm.rotation.x = s * 0.65;
+          active = true;
+        } else if (entry.peer.activeEmote) {
+          const elapsed = Math.max(0, (Date.now() - (entry.peer.emoteStartedAt || Date.now())) / 1000);
+          applyFashionDollEmote(entry.rig, entry.peer.activeEmote, elapsed, Boolean(entry.peer.isSitting));
           active = true;
         } else if (entry.peer.isSitting) {
           setFashionDollPose(entry.rig, true);
@@ -1056,6 +1495,15 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           entry.rig.rightLeg.rotation.x = THREE.MathUtils.damp(entry.rig.rightLeg.rotation.x, 0, 10, dt);
           entry.rig.leftArm.rotation.x = THREE.MathUtils.damp(entry.rig.leftArm.rotation.x, 0, 10, dt);
           entry.rig.rightArm.rotation.x = THREE.MathUtils.damp(entry.rig.rightArm.rotation.x, 0, 10, dt);
+        }
+      }
+      for (const peerId of finishedDepartIds) {
+        const entry = peerRigs.get(peerId);
+        if (entry) {
+          scene.remove(entry.rig.group);
+          entry.rig.dispose();
+          peerRigs.delete(peerId);
+          active = true;
         }
       }
 
@@ -1093,11 +1541,16 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         perspCam.position.y = Math.max(0.35, perspCam.position.y);
       }
 
-      // Dynamically hide only walls obstructing the current viewing angle
-      updateDynamicWallCutaway();
+      // Dynamically fade only walls obstructing the current viewing angle
+      if (updateDynamicWallCutaway(dt, false)) {
+        active = true;
+      }
 
-      // Smoothly animate brushed-steel elevator doors open/closed on floor arrival & departure
+      // Smoothly animate brushed-steel elevator doors & regular swing doors
       if (syncElevatorDoors(dt, false)) {
+        active = true;
+      }
+      if (syncSwingDoors(dt, false)) {
         active = true;
       }
 
@@ -1253,23 +1706,23 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       // Compute closest visible solid wall/corner occluder along the click ray so nothing behind a wall can be clicked
       const portalSet = new Set<THREE.Object3D>(currentShell.portalMeshes);
       const solidWallOccluders: THREE.Object3D[] = [];
-      const wallAndCornerGroups = [
-        currentShell.walls.north,
-        currentShell.walls.south,
-        currentShell.walls.west,
-        currentShell.walls.east,
-        currentShell.corners.nw,
-        currentShell.corners.ne,
-        currentShell.corners.sw,
-        currentShell.corners.se,
-      ];
-      for (const grp of wallAndCornerGroups) {
+      const activeWallGroups: THREE.Group[] = [];
+      if (wallAlpha.north > 0.55) activeWallGroups.push(currentShell.walls.north);
+      if (wallAlpha.south > 0.55) activeWallGroups.push(currentShell.walls.south);
+      if (wallAlpha.west > 0.55) activeWallGroups.push(currentShell.walls.west);
+      if (wallAlpha.east > 0.55) activeWallGroups.push(currentShell.walls.east);
+      if (cornerAlpha.nw > 0.55) activeWallGroups.push(currentShell.corners.nw);
+      if (cornerAlpha.ne > 0.55) activeWallGroups.push(currentShell.corners.ne);
+      if (cornerAlpha.sw > 0.55) activeWallGroups.push(currentShell.corners.sw);
+      if (cornerAlpha.se > 0.55) activeWallGroups.push(currentShell.corners.se);
+
+      for (const grp of activeWallGroups) {
         if (!grp.visible) continue;
         grp.traverse((child) => {
           if (!(child instanceof THREE.Mesh) || !child.visible) return;
           if (portalSet.has(child)) return;
           const mat = child.material;
-          if (!Array.isArray(mat) && (mat as THREE.MeshStandardMaterial).transparent) return;
+          if (!Array.isArray(mat) && (mat as THREE.MeshStandardMaterial).opacity < 0.55) return;
           solidWallOccluders.push(child);
         });
       }
@@ -1279,6 +1732,19 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           : [];
       const wallBlockDist =
         wallOccludeHits.length > 0 ? wallOccludeHits[0].distance : Infinity;
+
+      const triggerBlockedRipple = () => {
+        const rx = e.clientX - rect.left;
+        const ry = e.clientY - rect.top;
+        setBlockedTapRipple({ x: rx, y: ry, id: Date.now() });
+        if (blockedRippleTimerRef.current !== null) {
+          window.clearTimeout(blockedRippleTimerRef.current);
+        }
+        blockedRippleTimerRef.current = window.setTimeout(() => {
+          setBlockedTapRipple(null);
+          blockedRippleTimerRef.current = null;
+        }, 380);
+      };
 
       // 1. Placing or moving furniture in Build Mode
       if (p.placingCatalogId || p.movingInstanceId) {
@@ -1298,7 +1764,56 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         return;
       }
 
-      // 2. Clicking placed furniture (only if visible and not blocked behind a wall)
+      const checkDoubleTap = (
+        kind: 'portal' | 'furniture' | 'peer' | 'self',
+        targetId: string,
+      ): boolean => {
+        const now = performance.now();
+        const isDouble =
+          lastTap !== null &&
+          lastTap.kind === kind &&
+          lastTap.targetId === targetId &&
+          now - lastTap.time <= 420 &&
+          Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) <= 48;
+        if (isDouble) {
+          lastTap = null;
+          return true;
+        }
+        lastTap = { kind, targetId, time: now, x: e.clientX, y: e.clientY };
+        return false;
+      };
+
+      const walkToPoint = (tx: number, tz: number) => {
+        const hw = Math.max(0.6, activeSpec.width / 2 - 0.85);
+        const hd = Math.max(0.6, activeSpec.depth / 2 - 0.85);
+        const cx = THREE.MathUtils.clamp(tx, -hw, hw);
+        const cz = THREE.MathUtils.clamp(tz, -hd, hd);
+        avatarState.destX = cx;
+        avatarState.destZ = cz;
+        avatarState.pendingPortal = null;
+        avatarState.transitingPortal = null;
+        avatarState.enteringDoorId = null;
+        destRing.position.set(cx, 0.05, cz);
+        destRing.visible = true;
+        requestRender();
+      };
+
+      // 1b. Clicking own avatar: double-tap opens Emote Menu (only if visible and not behind a wall)
+      const selfHitMeshes: THREE.Object3D[] = [];
+      localAvatar.group.traverse((child) => {
+        if (child.userData.isLocalAvatar && isTreeVisible(child)) selfHitMeshes.push(child);
+      });
+      if (selfHitMeshes.length > 0 && !p.decorateMode) {
+        const selfHits = raycaster.intersectObjects(selfHitMeshes, false);
+        if (selfHits.length > 0 && selfHits[0].distance <= wallBlockDist + 0.05) {
+          if (checkDoubleTap('self', 'local')) {
+            p.onDoubleTapSelf?.(e.clientX, e.clientY);
+          }
+          return;
+        }
+      }
+
+      // 2. Clicking placed furniture: single-tap walks over, double-tap interacts (Build Mode selects on single-tap)
       if (placedFurnitureSet && placedFurnitureSet.interactiveMeshes.length > 0) {
         const visibleFurn = placedFurnitureSet.interactiveMeshes.filter(isTreeVisible);
         const furnHits = raycaster.intersectObjects(visibleFurn, false);
@@ -1307,31 +1822,36 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           const item = p.placedFurniture.find((f) => f.instanceId === id);
           if (id && item) {
             if (p.decorateMode) {
+              lastTap = null;
               p.onSelectPlacedFurniture(id);
-            } else if (p.onContextualInteract) {
-              const cat = FURNITURE_BY_ID[item.catalogId];
-              p.onContextualInteract({
-                id: `furn_${id}`,
-                kind: 'furniture',
-                title: cat?.name || 'Furniture',
-                subtitle: cat?.category || 'Object',
-                x: item.x,
-                z: item.z,
-                screenX: e.clientX,
-                screenY: e.clientY,
-                furnitureInstanceId: id,
-                furnitureCatalogId: item.catalogId,
-              });
+            } else if (checkDoubleTap('furniture', id)) {
+              if (p.onContextualInteract) {
+                const cat = FURNITURE_BY_ID[item.catalogId];
+                p.onContextualInteract({
+                  id: `furn_${id}`,
+                  kind: 'furniture',
+                  title: cat?.name || 'Furniture',
+                  subtitle: cat?.category || 'Object',
+                  x: item.x,
+                  z: item.z,
+                  screenX: e.clientX,
+                  screenY: e.clientY,
+                  furnitureInstanceId: id,
+                  furnitureCatalogId: item.catalogId,
+                });
+              }
+            } else {
+              walkToPoint(item.x, item.z);
             }
             return;
           }
         }
       }
 
-      // 3. Clicking another peer avatar (only if visible and not blocked behind a wall)
+      // 3. Clicking another peer avatar: single-tap walks over, double-tap inspects
       const peerHitMeshes: THREE.Object3D[] = [];
       for (const entry of peerRigs.values()) {
-        if (!entry.rig.group.visible) continue;
+        if (!entry.rig.group.visible || entry.departingPortal) continue;
         entry.rig.group.traverse((child) => {
           if (child.userData.peerId && isTreeVisible(child)) peerHitMeshes.push(child);
         });
@@ -1340,15 +1860,20 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         const peerHits = raycaster.intersectObjects(peerHitMeshes, false);
         if (peerHits.length > 0 && peerHits[0].distance <= wallBlockDist + 0.05) {
           const peerId = peerHits[0].object.userData.peerId as string;
-          const found = peerRigs.get(peerId)?.peer;
-          if (found) {
-            p.onSelectPeer(found);
+          const entry = peerRigs.get(peerId);
+          if (entry) {
+            if (checkDoubleTap('peer', peerId)) {
+              p.onSelectPeer(entry.peer);
+            } else {
+              walkToPoint(entry.rig.group.position.x, entry.rig.group.position.z);
+            }
             return;
           }
         }
       }
 
-      // 4. Clicking a door or elevator open doorway space / closed door / call plate (must be in view, facing camera, and unobstructed)
+      // 4. Clicking a visible doorway or elevator (must be in view, facing camera, and unobstructed)
+      //    Single-tap walks up to the door/elevator; Double-tap enters/exits/calls!
       const isPortalFacingCamera = (portal: RoomPortal): boolean => {
         const cp = activeCam.position;
         if (portal.wall === 'north') return cp.z > -activeSpec.depth / 2 + 0.05;
@@ -1360,39 +1885,36 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       const visiblePortalTargets = currentShell.portalMeshes.filter((obj) => {
         if (!isTreeVisible(obj)) return false;
         const portal = obj.userData.portal as RoomPortal | undefined;
-        return portal ? isPortalFacingCamera(portal) : false;
+        if (!portal) return false;
+        if (wallAlpha[portal.wall] <= 0.55) return false;
+        return isPortalFacingCamera(portal);
       });
       const portalHits = raycaster.intersectObjects(visiblePortalTargets, false);
       if (portalHits.length > 0 && portalHits[0].distance <= wallBlockDist + 0.05) {
         const portal = portalHits[0].object.userData.portal as RoomPortal;
+        const isDouble = checkDoubleTap('portal', portal.id);
+
+        if (!isDouble) {
+          // Single tap: walk right up in front of the door/elevator without triggering it
+          const standPt = getPortalPoint(portal, portal.isElevator ? 1.45 : 1.35);
+          walkToPoint(standPt.x, standPt.z);
+          return;
+        }
+
+        // Double tap: interact!
         if (portal.isElevator && portal.elevatorId) {
           if (isElevatorOpenHere(portal.elevatorId)) {
             // Elevator is on this floor & doors are open -> walk in / exit
             walkToPortal(portal);
-          } else if (!activeSpec.id.startsWith('ELEV-')) {
-            // Elevator is on another floor or still moving -> tap calls it & walks player up to wait outside
+          } else {
+            // Outside: calls lift (or reopens closed doors if already on this floor).
+            // Inside elevator with auto-closed doors: reopens doors so player can exit.
             p.onCallElevator(portal.elevatorId, activeSpec.floorId);
-            const inset = 1.45;
-            const wx =
-              portal.wall === 'west'
-                ? portal.x + inset
-                : portal.wall === 'east'
-                  ? portal.x - inset
-                  : portal.x;
-            const wz =
-              portal.wall === 'north'
-                ? portal.z + inset
-                : portal.wall === 'south'
-                  ? portal.z - inset
-                  : portal.z;
-            avatarState.destX = wx;
-            avatarState.destZ = wz;
-            avatarState.pendingPortal = null;
-            destRing.position.set(wx, 0.05, wz);
-            destRing.visible = true;
-            requestRender();
+            const waitPt = getPortalPoint(portal, 1.45);
+            walkToPoint(waitPt.x, waitPt.z);
           }
         } else {
+          // Regular door: permission-gated inside walkToPortal before door swings open
           walkToPortal(portal);
         }
         return;
@@ -1401,17 +1923,16 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       // 5. Clicking the room floor to walk there (only unobstructed visible floor)
       const floorHits = raycaster.intersectObject(currentShell.floorMesh, false);
       if (floorHits.length > 0 && floorHits[0].distance <= wallBlockDist + 0.05) {
+        lastTap = null;
         const pt = floorHits[0].point;
-        const hw = Math.max(0.6, activeSpec.width / 2 - 0.85);
-        const hd = Math.max(0.6, activeSpec.depth / 2 - 0.85);
-        const tx = THREE.MathUtils.clamp(pt.x, -hw, hw);
-        const tz = THREE.MathUtils.clamp(pt.z, -hd, hd);
-        avatarState.destX = tx;
-        avatarState.destZ = tz;
-        avatarState.pendingPortal = null;
-        destRing.position.set(tx, 0.05, tz);
-        destRing.visible = true;
-        requestRender();
+        walkToPoint(pt.x, pt.z);
+        return;
+      }
+
+      // 6. Tap hit an occluding visible wall without reaching a valid visible target -> brief muted feedback
+      if (wallOccludeHits.length > 0) {
+        lastTap = null;
+        triggerBlockedRipple();
       }
     };
 
@@ -1487,6 +2008,10 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       isDisposed = true;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
+      if (blockedRippleTimerRef.current !== null) {
+        window.clearTimeout(blockedRippleTimerRef.current);
+        blockedRippleTimerRef.current = null;
+      }
       orthoControls.removeEventListener('change', requestRender);
       perspControls.removeEventListener('change', requestRender);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
@@ -1535,7 +2060,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
 
   useEffect(() => {
     sceneCtlRef.current?.requestRender();
-  }, [elevatorFloorMap, elevatorTransit]);
+  }, [elevatorFloorMap, elevatorTransit, doorTransitEvents]);
 
   const loadoutHash = hashLoadout(loadout);
   useEffect(() => {
@@ -1573,7 +2098,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
 
   useEffect(() => {
     sceneCtlRef.current?.requestRender();
-  }, [isTalking, voiceRange, showVoiceRangeHint]);
+  }, [isTalking, voiceRange, showVoiceRangeHint, activeEmote, emoteStartedAt]);
 
   useEffect(() => {
     if (walkTargetPortal && sceneCtlRef.current) {
@@ -1621,6 +2146,17 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           </div>
         ))}
       </div>
+
+      {/* Subtle brief feedback ring when tapping an occluded/non-interactive visible wall */}
+      {blockedTapRipple && (
+        <div
+          key={blockedTapRipple.id}
+          style={{
+            transform: `translate3d(${blockedTapRipple.x}px, ${blockedTapRipple.y}px, 0) translate(-50%, -50%)`,
+          }}
+          className="pointer-events-none absolute top-0 left-0 w-7 h-7 rounded-full border border-[#181A1F]/35 bg-[#181A1F]/8 animate-ping"
+        />
+      )}
 
       {contextLost && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#F4F3EE] text-[#181A1F] p-8 text-center">
