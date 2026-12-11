@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ACHIEVEMENTS_CATALOG,
+  ActivityLogEntry,
+  AppNotification,
+  AppSettingsState,
+  AuthAccountRecord,
   AvatarLoadout,
   DEFAULT_LOADOUT,
+  DEFAULT_SETTINGS,
   DirectMessage,
   ElevatorTransitState,
+  FriendRequestRecord,
   ModerationReport,
   PeerAvatarState,
   PlacedFurnitureItem,
@@ -13,6 +19,7 @@ import {
   RoomChatMessage,
   RoomPermissionState,
   VoiceRangeMode,
+  WalletTransaction,
 } from '../data/friendrTypes';
 import { FURNITURE_BY_ID } from '../data/furnitureCatalog';
 import { ELEVATORS, FLOOR_ORDER, FloorId, LOFT_ROOMS } from '../data/promenadeSpec';
@@ -20,8 +27,18 @@ import { getRoomShell } from '../data/roomShells';
 
 const CHANNEL_NAME = 'friendr_local_world_v1';
 const SHARED_WORLD_KEY = 'friendr_shared_world_v1';
-const CLIENT_PROFILE_KEY_PREFIX = 'friendr_client_profile_v1_';
+const ACCOUNTS_KEY = 'friendr_accounts_v1';
+const CLIENT_PROFILE_KEY_PREFIX = 'friendr_client_profile_v2_';
 const SESSION_TAB_KEY = 'friendr_tab_session_id';
+const ACTIVE_AUTH_KEY = 'friendr_tab_auth_session_v1';
+
+export interface ActiveSessionAuth {
+  accountId: string;
+  isGuest: boolean;
+  email: string;
+  emailVerified: boolean;
+  authenticated: boolean;
+}
 
 interface SharedWorldSnapshot {
   roomPermissions: Record<string, RoomPermissionState>;
@@ -31,49 +48,60 @@ interface SharedWorldSnapshot {
 
 interface ClientProfileSnapshot {
   loadout: AvatarLoadout;
+  bio: string;
   progression: PlayerProgression;
   assignedLoftId: string | null;
   ownedFurnitureIds: string[];
   friends: string[];
+  friendRequests: FriendRequestRecord[];
   blockedIds: string[];
   mutedIds: string[];
   directMessages: DirectMessage[];
+  notifications: AppNotification[];
+  transactions: WalletTransaction[];
+  activityLogs: ActivityLogEntry[];
   reports: ModerationReport[];
+  settings: AppSettingsState;
 }
 
-interface BotWaypointState {
-  id: string;
-  roomId: string;
-  x: number;
-  z: number;
-  targetX: number;
-  targetZ: number;
-  yaw: number;
-  pauseUntil: number;
-  nextChatAt: number;
-  nextTalkEnd: number;
-  loadout: AvatarLoadout;
-  aura: number;
-  pulse: number;
-  streaks: number;
-  verified: boolean;
-  voiceRange: VoiceRangeMode;
-  chatLines: string[];
-}
-
-function getOrCreateSessionId(): string {
+function getOrCreateTabId(): string {
   try {
     const existing = sessionStorage.getItem(SESSION_TAB_KEY);
     if (existing) return existing;
-    const isPrimary = !localStorage.getItem('friendr_has_primary_tab');
-    const id = isPrimary
-      ? 'player_primary'
-      : `player_${Math.random().toString(36).slice(2, 8)}`;
-    if (isPrimary) localStorage.setItem('friendr_has_primary_tab', '1');
+    const id = `tab_${Math.random().toString(36).slice(2, 9)}`;
     sessionStorage.setItem(SESSION_TAB_KEY, id);
     return id;
   } catch {
-    return `player_${Math.random().toString(36).slice(2, 8)}`;
+    return `tab_${Math.random().toString(36).slice(2, 9)}`;
+  }
+}
+
+function loadSavedAuthSession(): ActiveSessionAuth | null {
+  try {
+    const raw = sessionStorage.getItem(ACTIVE_AUTH_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ActiveSessionAuth;
+    return parsed?.authenticated ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadAccounts(): AuthAccountRecord[] {
+  try {
+    const raw = localStorage.getItem(ACCOUNTS_KEY);
+    if (!raw) return [];
+    return (JSON.parse(raw) as AuthAccountRecord[]) || [];
+  } catch {
+    return [];
+  }
+}
+
+function saveAccounts(list: AuthAccountRecord[]) {
+  try {
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage error
   }
 }
 
@@ -82,20 +110,8 @@ function createInitialSharedWorld(): SharedWorldSnapshot {
   for (const el of ELEVATORS) {
     elevMap[el.id] = el.stops[0];
   }
-
-  // Reserve L3-R20 as resident Nadia's private locked loft so door permissions can be tested immediately,
-  // leaving L3-R1 upward completely vacant for server auto-assignment.
-  const initialPerms: Record<string, RoomPermissionState> = {
-    'L3-R20': {
-      ownerId: 'npc_nadia',
-      ownerName: 'Nadia V.',
-      accessMode: 'locked',
-      allowlist: [],
-    },
-  };
-
   return {
-    roomPermissions: initialPerms,
+    roomPermissions: {},
     roomFurniture: {},
     elevatorFloorMap: elevMap,
   };
@@ -111,8 +127,14 @@ function loadSharedWorld(): SharedWorldSnapshot {
     }
     const parsed = JSON.parse(raw) as Partial<SharedWorldSnapshot>;
     const fallback = createInitialSharedWorld();
+    const cleanedPerms: Record<string, RoomPermissionState> = {};
+    for (const [roomId, perm] of Object.entries(parsed.roomPermissions || {})) {
+      if (perm && !perm.ownerId.startsWith('npc_')) {
+        cleanedPerms[roomId] = perm;
+      }
+    }
     return {
-      roomPermissions: parsed.roomPermissions || fallback.roomPermissions,
+      roomPermissions: cleanedPerms,
       roomFurniture: parsed.roomFurniture || {},
       elevatorFloorMap: { ...fallback.elevatorFloorMap, ...(parsed.elevatorFloorMap || {}) },
     };
@@ -121,236 +143,154 @@ function loadSharedWorld(): SharedWorldSnapshot {
   }
 }
 
-function createInitialClientProfile(sessionId: string): ClientProfileSnapshot {
-  const isPrimary = sessionId === 'player_primary';
+function createInitialClientProfile(
+  sessionId: string,
+  displayName?: string,
+  handle?: string,
+  isGuest = false,
+): ClientProfileSnapshot {
+  const shortTag = sessionId.slice(-4).toUpperCase();
   return {
     loadout: {
       ...DEFAULT_LOADOUT,
-      displayName: isPrimary ? 'Aria' : `Guest ${sessionId.slice(-3).toUpperCase()}`,
-      handle: isPrimary ? 'aria_promenade' : `guest_${sessionId.slice(-3)}`,
-      accentColor: isPrimary ? '#F28FB1' : '#7ED0F5',
+      displayName: displayName || (isGuest ? `Guest ${shortTag}` : `Resident ${shortTag}`),
+      handle: handle || `friendr_${sessionId.slice(-4).toLowerCase()}`,
     },
+    bio: 'Exploring The Promenade in Friendr.',
     progression: {
-      aura: 140,
-      pulse: 65,
-      streaks: 3,
-      verified: true,
+      aura: 100,
+      pulse: 25,
+      streaks: 1,
+      verified: false,
       yuanzi: 1200,
       tongbao: 180,
       unlockedAchievements: [],
+      achievementDates: {},
       lastStreakClaimDate: '',
     },
     assignedLoftId: null,
     ownedFurnitureIds: [],
-    friends: ['npc_sora'],
+    friends: [],
+    friendRequests: [],
     blockedIds: [],
     mutedIds: [],
-    directMessages: [
+    directMessages: [],
+    notifications: [],
+    transactions: [
       {
-        id: 'dm_welcome_1',
-        fromId: 'npc_sora',
-        fromName: 'Sora K.',
-        toId: sessionId,
-        toName: 'You',
-        text: 'Welcome to The Promenade! Your L3+ residential loft is waiting whenever you are ready.',
-        timestamp: Date.now() - 120000,
+        id: `tx_init_yz_${sessionId}`,
+        currency: 'yuanzi',
+        kind: 'earn',
+        amount: 1200,
+        label: 'Welcome Resident Stipend',
+        timestamp: Date.now(),
+      },
+      {
+        id: `tx_init_tb_${sessionId}`,
+        currency: 'tongbao',
+        kind: 'earn',
+        amount: 180,
+        label: 'Starter Coin Pouch',
+        timestamp: Date.now(),
+      },
+    ],
+    activityLogs: [
+      {
+        id: `act_init_${sessionId}`,
+        metric: 'aura',
+        delta: 100,
+        reason: 'Account created in good standing',
+        timestamp: Date.now(),
       },
     ],
     reports: [],
+    settings: DEFAULT_SETTINGS,
   };
 }
 
-function loadClientProfile(sessionId: string): ClientProfileSnapshot {
+function loadClientProfile(
+  sessionId: string,
+  displayName?: string,
+  handle?: string,
+  isGuest = false,
+): ClientProfileSnapshot {
   try {
     const raw = localStorage.getItem(`${CLIENT_PROFILE_KEY_PREFIX}${sessionId}`);
-    if (!raw) return createInitialClientProfile(sessionId);
+    if (!raw) return createInitialClientProfile(sessionId, displayName, handle, isGuest);
     const parsed = JSON.parse(raw) as Partial<ClientProfileSnapshot>;
-    const base = createInitialClientProfile(sessionId);
+    const base = createInitialClientProfile(sessionId, displayName, handle, isGuest);
     return {
       loadout: { ...base.loadout, ...(parsed.loadout || {}) },
+      bio: parsed.bio ?? base.bio,
       progression: { ...base.progression, ...(parsed.progression || {}) },
       assignedLoftId: parsed.assignedLoftId ?? base.assignedLoftId,
       ownedFurnitureIds: parsed.ownedFurnitureIds || base.ownedFurnitureIds,
-      friends: parsed.friends || base.friends,
-      blockedIds: parsed.blockedIds || [],
-      mutedIds: parsed.mutedIds || [],
-      directMessages: parsed.directMessages || base.directMessages,
+      friends: (parsed.friends || []).filter((id) => !id.startsWith('npc_')),
+      friendRequests: parsed.friendRequests || [],
+      blockedIds: (parsed.blockedIds || []).filter((id) => !id.startsWith('npc_')),
+      mutedIds: (parsed.mutedIds || []).filter((id) => !id.startsWith('npc_')),
+      directMessages: (parsed.directMessages || []).filter(
+        (m) => !m.fromId.startsWith('npc_') && !m.toId.startsWith('npc_'),
+      ),
+      notifications: parsed.notifications || [],
+      transactions: parsed.transactions || base.transactions,
+      activityLogs: parsed.activityLogs || base.activityLogs,
       reports: parsed.reports || [],
+      settings: {
+        ...DEFAULT_SETTINGS,
+        ...(parsed.settings || {}),
+        privacy: { ...DEFAULT_SETTINGS.privacy, ...(parsed.settings?.privacy || {}) },
+        security: { ...DEFAULT_SETTINGS.security, ...(parsed.settings?.security || {}) },
+        audio: { ...DEFAULT_SETTINGS.audio, ...(parsed.settings?.audio || {}) },
+        voice: { ...DEFAULT_SETTINGS.voice, ...(parsed.settings?.voice || {}) },
+        graphics: { ...DEFAULT_SETTINGS.graphics, ...(parsed.settings?.graphics || {}) },
+        controls: { ...DEFAULT_SETTINGS.controls, ...(parsed.settings?.controls || {}) },
+        notifications: {
+          ...DEFAULT_SETTINGS.notifications,
+          ...(parsed.settings?.notifications || {}),
+        },
+        accessibility: {
+          ...DEFAULT_SETTINGS.accessibility,
+          ...(parsed.settings?.accessibility || {}),
+        },
+      },
     };
   } catch {
-    return createInitialClientProfile(sessionId);
+    return createInitialClientProfile(sessionId, displayName, handle, isGuest);
   }
 }
 
-function createInitialBots(): BotWaypointState[] {
-  const now = Date.now();
-  return [
-    {
-      id: 'npc_nadia',
-      roomId: 'L1',
-      x: -14,
-      z: -12,
-      targetX: 12,
-      targetZ: 8,
-      yaw: 0.4,
-      pauseUntil: now + 1500,
-      nextChatAt: now + 9000,
-      nextTalkEnd: 0,
-      loadout: {
-        displayName: 'Nadia V.',
-        handle: 'nadia_atelier',
-        skinTone: '#D9A77F',
-        hairStyle: 'waves',
-        hairColor: '#1E2028',
-        outfitStyle: 'trench',
-        topColor: '#F9F8F5',
-        bottomColor: '#232730',
-        accentColor: '#F28FB1',
-        shoeStyle: 'heels',
-        shoeColor: '#232730',
-        accessory: 'shades',
-      },
-      aura: 485,
-      pulse: 210,
-      streaks: 14,
-      verified: true,
-      voiceRange: 'normal',
-      chatLines: [
-        'Lobby acoustics feel so crisp today.',
-        'My loft on L3-R20 is locked while I rearrange decor.',
-        'Heading up to the Roof Deck shortly if anyone is around.',
-      ],
-    },
-    {
-      id: 'npc_sora',
-      roomId: 'L1',
-      x: 18,
-      z: -18,
-      targetX: -6,
-      targetZ: -20,
-      yaw: -1.1,
-      pauseUntil: now + 2200,
-      nextChatAt: now + 14000,
-      nextTalkEnd: 0,
-      loadout: {
-        displayName: 'Sora K.',
-        handle: 'sora_studio',
-        skinTone: '#F7DFD2',
-        hairStyle: 'bob',
-        hairColor: '#A584F6',
-        outfitStyle: 'atelier',
-        topColor: '#F28FB1',
-        bottomColor: '#232730',
-        accentColor: '#7ED0F5',
-        shoeStyle: 'boots',
-        shoeColor: '#F9F8F5',
-        accessory: 'beret',
-      },
-      aura: 360,
-      pulse: 175,
-      streaks: 9,
-      verified: true,
-      voiceRange: 'lounge',
-      chatLines: [
-        'Try holding T for Push-to-Talk or R to cycle voice range.',
-        'Checking out the West Wing doors next!',
-        'Love the crisp white minimalist shells.',
-      ],
-    },
-    {
-      id: 'npc_kairo',
-      roomId: 'LL',
-      x: -10,
-      z: 10,
-      targetX: 16,
-      targetZ: -12,
-      yaw: 0.8,
-      pauseUntil: now + 1200,
-      nextChatAt: now + 18000,
-      nextTalkEnd: 0,
-      loadout: {
-        displayName: 'Kairo M.',
-        handle: 'kairo_sound',
-        skinTone: '#835339',
-        hairStyle: 'cropped',
-        hairColor: '#1E2028',
-        outfitStyle: 'street',
-        topColor: '#7ED0F5',
-        bottomColor: '#232730',
-        accentColor: '#9D7CF4',
-        shoeStyle: 'sneakers',
-        shoeColor: '#F9F8F5',
-        accessory: 'none',
-      },
-      aura: 290,
-      pulse: 142,
-      streaks: 6,
-      verified: true,
-      voiceRange: 'normal',
-      chatLines: [
-        'Vinyl & Sound on Lower Level has the best vibe.',
-        '17 shops down here, all individual room shells.',
-      ],
-    },
-    {
-      id: 'npc_vesper',
-      roomId: 'R',
-      x: 8,
-      z: 6,
-      targetX: -18,
-      targetZ: -8,
-      yaw: -0.7,
-      pauseUntil: now + 2600,
-      nextChatAt: now + 20000,
-      nextTalkEnd: 0,
-      loadout: {
-        displayName: 'Vesper L.',
-        handle: 'vesper_sky',
-        skinTone: '#ECC6AA',
-        hairStyle: 'ponytail',
-        hairColor: '#EAE5DC',
-        outfitStyle: 'blazer',
-        topColor: '#9D7CF4',
-        bottomColor: '#F9F8F5',
-        accentColor: '#F28FB1',
-        shoeStyle: 'heels',
-        shoeColor: '#F28FB1',
-        accessory: 'headband',
-      },
-      aura: 610,
-      pulse: 304,
-      streaks: 21,
-      verified: true,
-      voiceRange: 'lounge',
-      chatLines: [
-        'Roof Deck breeze is unbeatable.',
-        'All 8 tower lifts stop right here.',
-      ],
-    },
-  ];
-}
+export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
+  const tabId = useMemo(() => getOrCreateTabId(), []);
+  const [authSession, setAuthSession] = useState<ActiveSessionAuth | null>(() =>
+    loadSavedAuthSession(),
+  );
+  const [accounts, setAccounts] = useState<AuthAccountRecord[]>(() => loadAccounts());
 
-export function useFriendrWorld(currentRoomId: string) {
-  const sessionId = useMemo(() => getOrCreateSessionId(), []);
+  const sessionId = authSession?.accountId || tabId;
+
   const [sharedWorld, setSharedWorld] = useState<SharedWorldSnapshot>(() => loadSharedWorld());
-  const [profile, setProfile] = useState<ClientProfileSnapshot>(() => loadClientProfile(sessionId));
+  const [profile, setProfile] = useState<ClientProfileSnapshot>(() =>
+    loadClientProfile(
+      sessionId,
+      undefined,
+      undefined,
+      authSession?.isGuest ?? false,
+    ),
+  );
+
+  // Reload profile when sessionId switches (e.g. sign in / create account / guest)
+  useEffect(() => {
+    setProfile(
+      loadClientProfile(sessionId, undefined, undefined, authSession?.isGuest ?? false),
+    );
+  }, [sessionId, authSession?.isGuest]);
 
   const [remotePeers, setRemotePeers] = useState<Record<string, PeerAvatarState>>({});
-  const [bots, setBots] = useState<PeerAvatarState[]>([]);
-  const [roomMessages, setRoomMessages] = useState<RoomChatMessage[]>([
-    {
-      id: 'sys_welcome',
-      roomId: 'L1',
-      senderId: 'system',
-      senderName: 'Friendr Concierge',
-      senderVerified: true,
-      text: 'Welcome to Friendr · The Promenade. Walk via click/WASD, press C to chat, T for push-to-talk, M for Menu.',
-      timestamp: Date.now(),
-      system: true,
-    },
-  ]);
-
-  const [toastQueue, setToastQueue] = useState<{ id: string; title: string; subtitle: string; tone: 'pink' | 'blue' | 'yellow' | 'red' }[]>([]);
+  const [roomMessages, setRoomMessages] = useState<RoomChatMessage[]>([]);
+  const [toastQueue, setToastQueue] = useState<
+    { id: string; title: string; subtitle: string; tone: 'pink' | 'blue' | 'yellow' | 'red' }[]
+  >([]);
   const [elevatorTransit, setElevatorTransit] = useState<Record<string, ElevatorTransitState>>(() => {
     const out: Record<string, ElevatorTransitState> = {};
     for (const el of ELEVATORS) {
@@ -365,18 +305,34 @@ export function useFriendrWorld(currentRoomId: string) {
     return out;
   });
 
+  // Build Mode Undo/Redo history per room
+  const [furnitureHistory, setFurnitureHistory] = useState<{
+    past: PlacedFurnitureItem[][];
+    future: PlacedFurnitureItem[][];
+  }>({ past: [], future: [] });
+
+  useEffect(() => {
+    setFurnitureHistory({ past: [], future: [] });
+  }, [currentRoomId]);
+
   const channelRef = useRef<BroadcastChannel | null>(null);
-  const localCoordsRef = useRef<{ x: number; z: number; yaw: number; isMoving: boolean }>({
+  const localCoordsRef = useRef<{
+    x: number;
+    z: number;
+    yaw: number;
+    isMoving: boolean;
+    isSitting: boolean;
+  }>({
     x: 0,
     z: -30,
     yaw: 0,
     isMoving: false,
+    isSitting: false,
   });
   const localVoiceRef = useRef<{ isTalking: boolean; voiceRange: VoiceRangeMode }>({
     isTalking: false,
     voiceRange: 'normal',
   });
-  const botStatesRef = useRef<BotWaypointState[]>(createInitialBots());
 
   const pushToast = useCallback(
     (title: string, subtitle: string, tone: 'pink' | 'blue' | 'yellow' | 'red' = 'blue') => {
@@ -389,7 +345,24 @@ export function useFriendrWorld(currentRoomId: string) {
     [],
   );
 
-  // Persist shared world & broadcast changes
+  const pushNotification = useCallback(
+    (category: AppNotification['category'], title: string, body: string) => {
+      const note: AppNotification = {
+        id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        category,
+        title,
+        body,
+        read: false,
+        timestamp: Date.now(),
+      };
+      setProfile((prev) => ({
+        ...prev,
+        notifications: [note, ...prev.notifications].slice(0, 60),
+      }));
+    },
+    [],
+  );
+
   const updateSharedWorld = useCallback(
     (updater: (prev: SharedWorldSnapshot) => SharedWorldSnapshot) => {
       setSharedWorld((prev) => {
@@ -406,27 +379,231 @@ export function useFriendrWorld(currentRoomId: string) {
     [],
   );
 
-  // Persist client profile
   useEffect(() => {
+    if (!authSession?.authenticated) return;
     try {
       localStorage.setItem(`${CLIENT_PROFILE_KEY_PREFIX}${sessionId}`, JSON.stringify(profile));
     } catch {
       // Ignore storage error
     }
-  }, [profile, sessionId]);
+  }, [authSession?.authenticated, profile, sessionId]);
 
-  // Unlock Achievement helper
+  const checkUsernameAvailable = useCallback(
+    (username: string): boolean => {
+      const clean = username.trim().toLowerCase();
+      if (clean.length < 3) return false;
+      const takenAccount = accounts.some(
+        (a) => a.handle.toLowerCase() === clean || a.username.toLowerCase() === clean,
+      );
+      const takenOnline = Object.values(remotePeers).some(
+        (p) => p.loadout.handle.toLowerCase() === clean,
+      );
+      return !takenAccount && !takenOnline;
+    },
+    [accounts, remotePeers],
+  );
+
+  const signInAccount = useCallback(
+    (identifier: string, password: string): { ok: boolean; error?: string } => {
+      const clean = identifier.trim().toLowerCase();
+      const latestAccounts = loadAccounts();
+      const match = latestAccounts.find(
+        (a) =>
+          a.email.toLowerCase() === clean ||
+          a.username.toLowerCase() === clean ||
+          a.handle.toLowerCase() === clean,
+      );
+      if (!match) {
+        return { ok: false, error: 'No account found with that email or username.' };
+      }
+      if (match.passwordHash !== password) {
+        return { ok: false, error: 'Incorrect password. Please try again.' };
+      }
+      const nextAuth: ActiveSessionAuth = {
+        accountId: match.id,
+        isGuest: false,
+        email: match.email,
+        emailVerified: match.emailVerified,
+        authenticated: true,
+      };
+      try {
+        sessionStorage.setItem(ACTIVE_AUTH_KEY, JSON.stringify(nextAuth));
+      } catch {
+        // Ignore
+      }
+      setAuthSession(nextAuth);
+      const loaded = loadClientProfile(match.id, match.username, match.handle, false);
+      loaded.loadout.displayName = match.username;
+      loaded.loadout.handle = match.handle;
+      setProfile(loaded);
+      return { ok: true };
+    },
+    [],
+  );
+
+  const createNewAccount = useCallback(
+    (params: {
+      username: string;
+      email: string;
+      password: string;
+      dob: string;
+      starterLoadout?: Partial<AvatarLoadout>;
+    }): { ok: boolean; error?: string; accountId?: string } => {
+      const cleanUser = params.username.trim();
+      const cleanHandle = cleanUser.toLowerCase().replace(/[^a-z0-9_]/g, '_');
+      const cleanEmail = params.email.trim().toLowerCase();
+      const latestAccounts = loadAccounts();
+
+      if (
+        latestAccounts.some(
+          (a) => a.handle.toLowerCase() === cleanHandle || a.email.toLowerCase() === cleanEmail,
+        )
+      ) {
+        return { ok: false, error: 'Username or email is already registered.' };
+      }
+
+      const accId = `usr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const record: AuthAccountRecord = {
+        id: accId,
+        username: cleanUser,
+        handle: cleanHandle,
+        email: cleanEmail,
+        passwordHash: params.password,
+        dob: params.dob,
+        isGuest: false,
+        emailVerified: true,
+        bio: 'Living at The Promenade.',
+        createdAt: Date.now(),
+      };
+      const updated = [...latestAccounts, record];
+      saveAccounts(updated);
+      setAccounts(updated);
+
+      const nextAuth: ActiveSessionAuth = {
+        accountId: accId,
+        isGuest: false,
+        email: cleanEmail,
+        emailVerified: true,
+        authenticated: true,
+      };
+      try {
+        sessionStorage.setItem(ACTIVE_AUTH_KEY, JSON.stringify(nextAuth));
+      } catch {
+        // Ignore
+      }
+      setAuthSession(nextAuth);
+
+      const initProfile = createInitialClientProfile(accId, cleanUser, cleanHandle, false);
+      if (params.starterLoadout) {
+        initProfile.loadout = {
+          ...initProfile.loadout,
+          ...params.starterLoadout,
+          displayName: cleanUser,
+          handle: cleanHandle,
+        };
+      }
+      initProfile.notifications.unshift({
+        id: `notif_welcome_${Date.now()}`,
+        category: 'account',
+        title: 'Account & Email Verified',
+        body: `Welcome to Friendr, ${cleanUser}. Your Level 3+ residential loft awaits.`,
+        read: false,
+        timestamp: Date.now(),
+      });
+      setProfile(initProfile);
+      try {
+        localStorage.setItem(`${CLIENT_PROFILE_KEY_PREFIX}${accId}`, JSON.stringify(initProfile));
+      } catch {
+        // Ignore
+      }
+      return { ok: true, accountId: accId };
+    },
+    [],
+  );
+
+  const enterAsGuest = useCallback(
+    (displayName: string, starterLoadout?: Partial<AvatarLoadout>) => {
+      const guestId = `guest_${tabId.replace('tab_', '')}`;
+      const cleanName = displayName.trim() || `Guest ${guestId.slice(-3).toUpperCase()}`;
+      const cleanHandle = `guest_${guestId.slice(-4).toLowerCase()}`;
+      const nextAuth: ActiveSessionAuth = {
+        accountId: guestId,
+        isGuest: true,
+        email: '',
+        emailVerified: false,
+        authenticated: true,
+      };
+      try {
+        sessionStorage.setItem(ACTIVE_AUTH_KEY, JSON.stringify(nextAuth));
+      } catch {
+        // Ignore
+      }
+      setAuthSession(nextAuth);
+      const guestProfile = createInitialClientProfile(guestId, cleanName, cleanHandle, true);
+      if (starterLoadout) {
+        guestProfile.loadout = {
+          ...guestProfile.loadout,
+          ...starterLoadout,
+          displayName: cleanName,
+          handle: cleanHandle,
+        };
+      }
+      setProfile(guestProfile);
+    },
+    [tabId],
+  );
+
+  const signOut = useCallback(() => {
+    channelRef.current?.postMessage({ type: 'peer_bye', id: sessionId });
+    try {
+      sessionStorage.removeItem(ACTIVE_AUTH_KEY);
+    } catch {
+      // Ignore
+    }
+    setAuthSession(null);
+  }, [sessionId]);
+
+  const requestAccountDeletion = useCallback(() => {
+    if (authSession && !authSession.isGuest) {
+      const latest = loadAccounts().filter((a) => a.id !== authSession.accountId);
+      saveAccounts(latest);
+      setAccounts(latest);
+    }
+    try {
+      localStorage.removeItem(`${CLIENT_PROFILE_KEY_PREFIX}${sessionId}`);
+    } catch {
+      // Ignore
+    }
+    signOut();
+  }, [authSession, sessionId, signOut]);
+
   const unlockAchievement = useCallback(
     (achievementId: string) => {
       const def = ACHIEVEMENTS_CATALOG.find((a) => a.id === achievementId);
       if (!def) return;
       setProfile((prev) => {
         if (prev.progression.unlockedAchievements.includes(achievementId)) return prev;
+        const now = Date.now();
         pushToast(
           `Achievement: ${def.title}`,
           `+${def.rewardYuanzi} Yuanzi · +${def.rewardTongbao} Tongbao`,
           'yellow',
         );
+        const newNotes: AppNotification[] = prev.settings.notifications.achievementAlerts
+          ? (
+              [
+                {
+                  id: `notif_ach_${now}`,
+                  category: 'achievement',
+                  title: `Unlocked: ${def.title}`,
+                  body: `Earned +${def.rewardYuanzi} Yuanzi and +${def.rewardTongbao} Tongbao.`,
+                  read: false,
+                  timestamp: now,
+                },
+                ...prev.notifications,
+              ] as AppNotification[]
+            ).slice(0, 60)
+          : prev.notifications;
         return {
           ...prev,
           progression: {
@@ -436,15 +613,58 @@ export function useFriendrWorld(currentRoomId: string) {
             yuanzi: prev.progression.yuanzi + def.rewardYuanzi,
             tongbao: prev.progression.tongbao + def.rewardTongbao,
             unlockedAchievements: [...prev.progression.unlockedAchievements, achievementId],
+            achievementDates: { ...prev.progression.achievementDates, [achievementId]: now },
           },
+          notifications: newNotes,
+          transactions: (
+            [
+              {
+                id: `tx_ach_yz_${now}`,
+                currency: 'yuanzi',
+                kind: 'earn',
+                amount: def.rewardYuanzi,
+                label: `Achievement: ${def.title}`,
+                timestamp: now,
+              },
+              {
+                id: `tx_ach_tb_${now}`,
+                currency: 'tongbao',
+                kind: 'earn',
+                amount: def.rewardTongbao,
+                label: `Achievement: ${def.title}`,
+                timestamp: now,
+              },
+              ...prev.transactions,
+            ] as WalletTransaction[]
+          ).slice(0, 80),
+          activityLogs: (
+            [
+              {
+                id: `act_ach_p_${now}`,
+                metric: 'pulse',
+                delta: 25,
+                reason: `Achievement unlocked: ${def.title}`,
+                timestamp: now,
+              },
+              {
+                id: `act_ach_a_${now}`,
+                metric: 'aura',
+                delta: 15,
+                reason: `Reputation bonus: ${def.title}`,
+                timestamp: now,
+              },
+              ...prev.activityLogs,
+            ] as ActivityLogEntry[]
+          ).slice(0, 80),
         };
       });
     },
     [pushToast],
   );
 
-  // Auto-assign first available residential loft from Level 3 upward on initial join
+  // Server-style assignment: first available residential loft from Level 3 upward
   const ensureAssignedLoft = useCallback((): string | null => {
+    if (!authSession?.authenticated) return null;
     if (profile.assignedLoftId) return profile.assignedLoftId;
 
     const firstFree = LOFT_ROOMS.find((loft) => {
@@ -469,32 +689,37 @@ export function useFriendrWorld(currentRoomId: string) {
         },
       },
     }));
+    pushNotification(
+      'room',
+      `Loft ${firstFree.id} Assigned`,
+      'Your personal residential loft on Level 3+ is ready to customize.',
+    );
     unlockAchievement('loft-owner');
     return firstFree.id;
   }, [
+    authSession?.authenticated,
     profile.assignedLoftId,
     profile.loadout.displayName,
+    pushNotification,
     sessionId,
     sharedWorld.roomPermissions,
     unlockAchievement,
     updateSharedWorld,
   ]);
 
-  // Run first-time L3+ assignment once on mount
   useEffect(() => {
-    if (!profile.assignedLoftId) {
+    if (authSession?.authenticated && !profile.assignedLoftId) {
       ensureAssignedLoft();
     }
-  }, [ensureAssignedLoft, profile.assignedLoftId]);
+  }, [authSession?.authenticated, ensureAssignedLoft, profile.assignedLoftId]);
 
-  // Check first-arrival achievement in L1
   useEffect(() => {
-    if (currentRoomId === 'L1') {
+    if (isWorldActive && currentRoomId === 'L1') {
       unlockAchievement('first-arrival');
     }
-  }, [currentRoomId, unlockAchievement]);
+  }, [currentRoomId, isWorldActive, unlockAchievement]);
 
-  // Setup BroadcastChannel & cross-tab storage sync
+  // Multi-client BroadcastChannel + localStorage sync
   useEffect(() => {
     const ch = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(CHANNEL_NAME) : null;
     channelRef.current = ch;
@@ -520,10 +745,73 @@ export function useFriendrWorld(currentRoomId: string) {
           if (dm.toId === sessionId || dm.fromId === sessionId) {
             setProfile((prev) => {
               if (prev.directMessages.some((d) => d.id === dm.id)) return prev;
-              return { ...prev, directMessages: [...prev.directMessages, dm] };
+              const addNotif: AppNotification[] =
+                dm.toId === sessionId && prev.settings.notifications.dmAlerts
+                  ? (
+                      [
+                        {
+                          id: `notif_dm_${dm.id}`,
+                          category: 'message',
+                          title: `Message from ${dm.fromName}`,
+                          body: dm.text,
+                          read: false,
+                          timestamp: dm.timestamp,
+                        },
+                        ...prev.notifications,
+                      ] as AppNotification[]
+                    ).slice(0, 60)
+                  : prev.notifications;
+              return {
+                ...prev,
+                directMessages: [...prev.directMessages, dm],
+                notifications: addNotif,
+              };
             });
             if (dm.toId === sessionId) {
               pushToast(`DM from ${dm.fromName}`, dm.text, 'pink');
+            }
+          }
+        } else if (msg.type === 'friend_request' && msg.payload) {
+          const req = msg.payload as FriendRequestRecord;
+          if (req.toId === sessionId) {
+            setProfile((prev) => {
+              if (prev.friendRequests.some((r) => r.id === req.id)) return prev;
+              return {
+                ...prev,
+                friendRequests: [req, ...prev.friendRequests],
+                notifications: prev.settings.notifications.friendAlerts
+                  ? (
+                      [
+                        {
+                          id: `notif_fr_${req.id}`,
+                          category: 'friend',
+                          title: 'New Friend Request',
+                          body: `${req.fromName} (@${req.fromHandle}) wants to connect.`,
+                          read: false,
+                          timestamp: Date.now(),
+                        },
+                        ...prev.notifications,
+                      ] as AppNotification[]
+                    ).slice(0, 60)
+                  : prev.notifications,
+              };
+            });
+            pushToast('Friend Request', `${req.fromName} sent you a friend request.`, 'pink');
+          }
+        } else if (msg.type === 'friend_response' && msg.payload) {
+          const { requestId, fromId, toId, accepted, responderName } = msg.payload;
+          if (fromId === sessionId || toId === sessionId) {
+            setProfile((prev) => ({
+              ...prev,
+              friendRequests: prev.friendRequests.map((r) =>
+                r.id === requestId ? { ...r, status: accepted ? 'accepted' : 'declined' } : r,
+              ),
+              friends: accepted
+                ? Array.from(new Set([...prev.friends, fromId === sessionId ? toId : fromId]))
+                : prev.friends,
+            }));
+            if (accepted && fromId === sessionId) {
+              pushToast('Friend Added', `${responderName} accepted your friend request.`, 'blue');
             }
           }
         } else if (msg.type === 'world_sync' && msg.payload) {
@@ -539,6 +827,8 @@ export function useFriendrWorld(currentRoomId: string) {
         } catch {
           // Ignore malformed JSON
         }
+      } else if (e.key === ACCOUNTS_KEY) {
+        setAccounts(loadAccounts());
       }
     };
     const onUnload = () => {
@@ -556,21 +846,28 @@ export function useFriendrWorld(currentRoomId: string) {
     };
   }, [pushToast, sessionId]);
 
-  // Broadcast local player heartbeat & expire stale remote tabs
   useEffect(() => {
+    if (!authSession?.authenticated) return;
+
     const publish = () => {
       const c = localCoordsRef.current;
       const v = localVoiceRef.current;
       const state: PeerAvatarState = {
         id: sessionId,
-        roomId: currentRoomId,
+        isGuest: authSession.isGuest,
+        roomId: isWorldActive ? currentRoomId : 'OFF-WORLD',
         x: c.x,
         z: c.z,
         yaw: c.yaw,
         isMoving: c.isMoving,
+        isSitting: c.isSitting,
         isTalking: v.isTalking,
         voiceRange: v.voiceRange,
         loadout: profile.loadout,
+        bio: profile.bio,
+        publicProfile: profile.settings.privacy.publicProfile,
+        allowDmsFrom: profile.settings.privacy.allowDmsFrom,
+        unlockedAchievements: profile.progression.unlockedAchievements,
         aura: profile.progression.aura,
         pulse: profile.progression.pulse,
         streaks: profile.progression.streaks,
@@ -596,107 +893,81 @@ export function useFriendrWorld(currentRoomId: string) {
     }, 240);
 
     return () => window.clearInterval(timer);
-  }, [currentRoomId, profile.loadout, profile.progression, sessionId]);
+  }, [
+    authSession?.authenticated,
+    authSession?.isGuest,
+    currentRoomId,
+    isWorldActive,
+    profile.bio,
+    profile.loadout,
+    profile.progression,
+    profile.settings.privacy.allowDmsFrom,
+    profile.settings.privacy.publicProfile,
+    sessionId,
+  ]);
 
-  // Simulate ambient Friendr resident bots moving smoothly in their rooms
-  useEffect(() => {
-    const tickMs = 200;
-    const interval = window.setInterval(() => {
-      const now = Date.now();
-      const dt = tickMs / 1000;
-      const nextBotPeers: PeerAvatarState[] = [];
-
-      for (const b of botStatesRef.current) {
-        const dx = b.targetX - b.x;
-        const dz = b.targetZ - b.z;
-        const dist = Math.hypot(dx, dz);
-        let moving = false;
-
-        if (now > b.pauseUntil) {
-          if (dist < 0.7) {
-            b.pauseUntil = now + 2200 + Math.random() * 3500;
-            const range = b.roomId === 'R' ? 28 : 26;
-            b.targetX = (Math.random() - 0.5) * range;
-            b.targetZ = (Math.random() - 0.5) * range;
-          } else {
-            const speed = 3.4;
-            b.x += (dx / dist) * speed * dt;
-            b.z += (dz / dist) * speed * dt;
-            b.yaw = Math.atan2(dx, dz);
-            moving = true;
-          }
-        }
-
-        // Occasional ambient chat line
-        let lineText: string | undefined;
-        if (now > b.nextChatAt) {
-          b.nextChatAt = now + 16000 + Math.random() * 14000;
-          b.nextTalkEnd = now + 2600;
-          lineText = b.chatLines[Math.floor(Math.random() * b.chatLines.length)];
-          const botChat: RoomChatMessage = {
-            id: `bot_${b.id}_${now}`,
-            roomId: b.roomId,
-            senderId: b.id,
-            senderName: b.loadout.displayName,
-            senderVerified: b.verified,
-            text: lineText,
-            timestamp: now,
-          };
-          setRoomMessages((prev) => [...prev.slice(-80), botChat]);
-        }
-
-        nextBotPeers.push({
-          id: b.id,
-          isBot: true,
-          roomId: b.roomId,
-          x: b.x,
-          z: b.z,
-          yaw: b.yaw,
-          isMoving: moving,
-          isTalking: now < b.nextTalkEnd,
-          voiceRange: b.voiceRange,
-          loadout: b.loadout,
-          aura: b.aura,
-          pulse: b.pulse,
-          streaks: b.streaks,
-          verified: b.verified,
-          lastMessage: lineText,
-          lastMessageAt: lineText ? now : undefined,
-          updatedAt: now,
-        });
-      }
-
-      setBots(nextBotPeers);
-    }, tickMs);
-
-    return () => window.clearInterval(interval);
-  }, []);
-
-  // All peers across world (excluding self & blocked users)
   const allOtherPeers = useMemo(() => {
     const blocked = new Set(profile.blockedIds);
-    const merged = [...bots, ...Object.values(remotePeers)];
-    return merged.filter((p) => !blocked.has(p.id));
-  }, [bots, profile.blockedIds, remotePeers]);
+    return Object.values(remotePeers).filter((p) => !blocked.has(p.id));
+  }, [profile.blockedIds, remotePeers]);
 
   const peersInCurrentRoom = useMemo(
     () => allOtherPeers.filter((p) => p.roomId === currentRoomId),
     [allOtherPeers, currentRoomId],
   );
 
-  // Room occupancy lookup (returns count including local player if in that room)
+  // Directory of real accounts + live online tabs for Player Search (VIEW 33)
+  const searchablePlayers = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        id: string;
+        displayName: string;
+        handle: string;
+        online: boolean;
+        roomId?: string;
+        verified: boolean;
+        accentColor: string;
+        peer?: PeerAvatarState;
+      }
+    >();
+    for (const acc of accounts) {
+      if (acc.id === sessionId || profile.blockedIds.includes(acc.id)) continue;
+      map.set(acc.id, {
+        id: acc.id,
+        displayName: acc.username,
+        handle: acc.handle,
+        online: false,
+        verified: acc.emailVerified,
+        accentColor: '#9D7CF4',
+      });
+    }
+    for (const peer of allOtherPeers) {
+      map.set(peer.id, {
+        id: peer.id,
+        displayName: peer.loadout.displayName,
+        handle: peer.loadout.handle,
+        online: true,
+        roomId: peer.roomId !== 'OFF-WORLD' ? peer.roomId : undefined,
+        verified: peer.verified,
+        accentColor: peer.loadout.accentColor,
+        peer,
+      });
+    }
+    return Array.from(map.values());
+  }, [accounts, allOtherPeers, profile.blockedIds, sessionId]);
+
   const getRoomOccupancy = useCallback(
     (roomId: string): number => {
-      let count = currentRoomId === roomId ? 1 : 0;
+      let count = isWorldActive && currentRoomId === roomId ? 1 : 0;
       for (const p of allOtherPeers) {
         if (p.roomId === roomId) count += 1;
       }
       return count;
     },
-    [allOtherPeers, currentRoomId],
+    [allOtherPeers, currentRoomId, isWorldActive],
   );
 
-  // Permission + capacity guard before entering any room shell
   const canEnterRoom = useCallback(
     (roomId: string): { allowed: boolean; reason?: string } => {
       const spec = getRoomShell(roomId, sharedWorld.elevatorFloorMap);
@@ -704,7 +975,7 @@ export function useFriendrWorld(currentRoomId: string) {
       if (currentRoomId !== roomId && occupancy >= spec.capacity) {
         return {
           allowed: false,
-          reason: `${spec.title} is at full capacity (${occupancy}/${spec.capacity}).`,
+          reason: `${spec.title} is full (${occupancy}/${spec.capacity}).`,
         };
       }
 
@@ -723,7 +994,7 @@ export function useFriendrWorld(currentRoomId: string) {
         if (!isAllowed) {
           return {
             allowed: false,
-            reason: `${roomId} is set to Friends Only by ${perm.ownerName}.`,
+            reason: `${roomId} is Friends Only (${perm.ownerName}).`,
           };
         }
       }
@@ -739,7 +1010,6 @@ export function useFriendrWorld(currentRoomId: string) {
     ],
   );
 
-  // Shared elevator transit simulation (animated floor-by-floor)
   const transitTimersRef = useRef<Record<string, number>>({});
   const dispatchElevator = useCallback(
     (elevatorId: string, destination: FloorId) => {
@@ -811,20 +1081,21 @@ export function useFriendrWorld(currentRoomId: string) {
     };
   }, []);
 
-  // Sync local position/voice refs
   const updateLocalTransform = useCallback(
-    (x: number, z: number, yaw: number, isMoving: boolean) => {
-      localCoordsRef.current = { x, z, yaw, isMoving };
+    (x: number, z: number, yaw: number, isMoving: boolean, isSitting = false) => {
+      localCoordsRef.current = { x, z, yaw, isMoving, isSitting };
     },
     [],
   );
 
-  const updateLocalVoice = useCallback((isTalking: boolean, voiceRange: VoiceRangeMode) => {
-    localVoiceRef.current = { isTalking, voiceRange };
-    if (isTalking) unlockAchievement('social-voice');
-  }, [unlockAchievement]);
+  const updateLocalVoice = useCallback(
+    (isTalking: boolean, voiceRange: VoiceRangeMode) => {
+      localVoiceRef.current = { isTalking, voiceRange };
+      if (isTalking) unlockAchievement('social-voice');
+    },
+    [unlockAchievement],
+  );
 
-  // Wardrobe / Loadout
   const updateLoadout = useCallback(
     (patch: Partial<AvatarLoadout>) => {
       setProfile((prev) => ({
@@ -836,9 +1107,24 @@ export function useFriendrWorld(currentRoomId: string) {
     [unlockAchievement],
   );
 
-  // Room ownership & permissions
+  const updateBio = useCallback((bio: string) => {
+    setProfile((prev) => ({ ...prev, bio }));
+  }, []);
+
+  const updateSettings = useCallback((updater: (prev: AppSettingsState) => AppSettingsState) => {
+    setProfile((prev) => ({ ...prev, settings: updater(prev.settings) }));
+  }, []);
+
   const setRoomAccessMode = useCallback(
     (roomId: string, accessMode: RoomAccessMode) => {
+      if (authSession?.isGuest && accessMode === 'locked') {
+        pushToast(
+          'Guest Restriction',
+          'Create a full account to lock your personal loft.',
+          'red',
+        );
+        return;
+      }
       updateSharedWorld((prev) => {
         const cur = prev.roomPermissions[roomId] || {
           ownerId: sessionId,
@@ -856,55 +1142,9 @@ export function useFriendrWorld(currentRoomId: string) {
         };
       });
     },
-    [profile.loadout.displayName, sessionId, updateSharedWorld],
+    [authSession?.isGuest, profile.loadout.displayName, pushToast, sessionId, updateSharedWorld],
   );
 
-  const claimSpecificLoft = useCallback(
-    (loftId: string) => {
-      const existing = sharedWorld.roomPermissions[loftId];
-      if (existing && existing.ownerId !== sessionId) {
-        pushToast('Loft Occupied', `${loftId} belongs to ${existing.ownerName}.`, 'red');
-        return;
-      }
-      if (existing && existing.ownerId === sessionId) {
-        // Relinquish ownership
-        updateSharedWorld((prev) => {
-          const nextPerms = { ...prev.roomPermissions };
-          delete nextPerms[loftId];
-          return { ...prev, roomPermissions: nextPerms };
-        });
-        setProfile((prev) => ({
-          ...prev,
-          assignedLoftId: prev.assignedLoftId === loftId ? null : prev.assignedLoftId,
-        }));
-        return;
-      }
-      updateSharedWorld((prev) => ({
-        ...prev,
-        roomPermissions: {
-          ...prev.roomPermissions,
-          [loftId]: {
-            ownerId: sessionId,
-            ownerName: profile.loadout.displayName,
-            accessMode: 'open',
-            allowlist: [],
-          },
-        },
-      }));
-      setProfile((prev) => ({ ...prev, assignedLoftId: loftId }));
-      unlockAchievement('loft-owner');
-    },
-    [
-      profile.loadout.displayName,
-      pushToast,
-      sessionId,
-      sharedWorld.roomPermissions,
-      unlockAchievement,
-      updateSharedWorld,
-    ],
-  );
-
-  // Furniture purchase, placement, rotation, removal
   const canPlaceFurnitureInRoom = useCallback(
     (roomId: string): boolean => {
       if (roomId.startsWith('ELEV-')) return false;
@@ -923,24 +1163,72 @@ export function useFriendrWorld(currentRoomId: string) {
         profile.progression.yuanzi < item.yuanziPrice ||
         profile.progression.tongbao < item.tongbaoPrice
       ) {
-        pushToast('Insufficient Funds', `Need ${item.yuanziPrice} Yuanzi / ${item.tongbaoPrice} Tongbao.`, 'red');
+        pushToast(
+          'Insufficient Funds',
+          `Need ${item.yuanziPrice} Yuanzi / ${item.tongbaoPrice} Tongbao.`,
+          'red',
+        );
         return false;
       }
-      setProfile((prev) => ({
-        ...prev,
-        progression: {
-          ...prev.progression,
-          yuanzi: prev.progression.yuanzi - item.yuanziPrice,
-          tongbao: prev.progression.tongbao - item.tongbaoPrice,
-          pulse: prev.progression.pulse + 10,
-        },
-        ownedFurnitureIds: [...prev.ownedFurnitureIds, catalogId],
-      }));
-      pushToast('Purchased', `${item.name} added to your inventory.`, 'blue');
+      const now = Date.now();
+      setProfile((prev) => {
+        const txs: WalletTransaction[] = [];
+        if (item.yuanziPrice > 0) {
+          txs.push({
+            id: `tx_buy_yz_${now}`,
+            currency: 'yuanzi',
+            kind: 'spend',
+            amount: item.yuanziPrice,
+            label: `Purchased ${item.name}`,
+            timestamp: now,
+          });
+        }
+        if (item.tongbaoPrice > 0) {
+          txs.push({
+            id: `tx_buy_tb_${now}`,
+            currency: 'tongbao',
+            kind: 'spend',
+            amount: item.tongbaoPrice,
+            label: `Purchased ${item.name}`,
+            timestamp: now,
+          });
+        }
+        return {
+          ...prev,
+          progression: {
+            ...prev.progression,
+            yuanzi: prev.progression.yuanzi - item.yuanziPrice,
+            tongbao: prev.progression.tongbao - item.tongbaoPrice,
+            pulse: prev.progression.pulse + 10,
+          },
+          ownedFurnitureIds: [...prev.ownedFurnitureIds, catalogId],
+          transactions: [...txs, ...prev.transactions].slice(0, 80),
+          activityLogs: (
+            [
+              {
+                id: `act_buy_${now}`,
+                metric: 'pulse',
+                delta: 10,
+                reason: `Purchased ${item.name} in Marketplace`,
+                timestamp: now,
+              },
+              ...prev.activityLogs,
+            ] as ActivityLogEntry[]
+          ).slice(0, 80),
+        };
+      });
+      pushToast('Purchased', `${item.name} added to inventory.`, 'blue');
       return true;
     },
     [profile.progression.tongbao, profile.progression.yuanzi, pushToast],
   );
+
+  const pushHistorySnapshot = useCallback((snapshot: PlacedFurnitureItem[]) => {
+    setFurnitureHistory((prev) => ({
+      past: [...prev.past.slice(-19), snapshot],
+      future: [],
+    }));
+  }, []);
 
   const placeFurnitureInRoom = useCallback(
     (roomId: string, catalogId: string, x: number, z: number, rotationDeg: number): boolean => {
@@ -948,7 +1236,6 @@ export function useFriendrWorld(currentRoomId: string) {
       const item = FURNITURE_BY_ID[catalogId];
       if (!item) return false;
 
-      // Door clearance check (1.9 units around every door pad)
       for (const p of spec.portals) {
         const d = Math.hypot(x - p.x, z - p.z);
         if (d < 2.1) {
@@ -956,6 +1243,9 @@ export function useFriendrWorld(currentRoomId: string) {
           return false;
         }
       }
+
+      const prevItems = sharedWorld.roomFurniture[roomId] || [];
+      pushHistorySnapshot(prevItems);
 
       const placed: PlacedFurnitureItem = {
         instanceId: `furn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -972,6 +1262,7 @@ export function useFriendrWorld(currentRoomId: string) {
           [roomId]: [...(prev.roomFurniture[roomId] || []), placed],
         },
       }));
+      const now = Date.now();
       setProfile((prev) => {
         const idx = prev.ownedFurnitureIds.indexOf(catalogId);
         const nextOwned = [...prev.ownedFurnitureIds];
@@ -980,16 +1271,68 @@ export function useFriendrWorld(currentRoomId: string) {
           ...prev,
           ownedFurnitureIds: nextOwned,
           progression: { ...prev.progression, pulse: prev.progression.pulse + 8 },
+          activityLogs: (
+            [
+              {
+                id: `act_place_${now}`,
+                metric: 'pulse',
+                delta: 8,
+                reason: `Decorated ${roomId} with ${item.name}`,
+                timestamp: now,
+              },
+              ...prev.activityLogs,
+            ] as ActivityLogEntry[]
+          ).slice(0, 80),
         };
       });
       unlockAchievement('interior-stylist');
       return true;
     },
-    [pushToast, sharedWorld.elevatorFloorMap, unlockAchievement, updateSharedWorld],
+    [
+      pushHistorySnapshot,
+      pushToast,
+      sharedWorld.elevatorFloorMap,
+      sharedWorld.roomFurniture,
+      unlockAchievement,
+      updateSharedWorld,
+    ],
+  );
+
+  const moveFurnitureInRoom = useCallback(
+    (roomId: string, instanceId: string, x: number, z: number): boolean => {
+      const spec = getRoomShell(roomId, sharedWorld.elevatorFloorMap);
+      for (const p of spec.portals) {
+        if (Math.hypot(x - p.x, z - p.z) < 2.1) {
+          pushToast('Door Clearance', 'Keep doorways clear so players can pass.', 'red');
+          return false;
+        }
+      }
+      const prevItems = sharedWorld.roomFurniture[roomId] || [];
+      pushHistorySnapshot(prevItems);
+      updateSharedWorld((prev) => ({
+        ...prev,
+        roomFurniture: {
+          ...prev.roomFurniture,
+          [roomId]: (prev.roomFurniture[roomId] || []).map((f) =>
+            f.instanceId === instanceId ? { ...f, x, z } : f,
+          ),
+        },
+      }));
+      return true;
+    },
+    [
+      pushHistorySnapshot,
+      pushToast,
+      sharedWorld.elevatorFloorMap,
+      sharedWorld.roomFurniture,
+      updateSharedWorld,
+    ],
   );
 
   const rotatePlacedFurniture = useCallback(
     (roomId: string, instanceId: string) => {
+      const prevItems = sharedWorld.roomFurniture[roomId] || [];
+      pushHistorySnapshot(prevItems);
       updateSharedWorld((prev) => ({
         ...prev,
         roomFurniture: {
@@ -1000,7 +1343,7 @@ export function useFriendrWorld(currentRoomId: string) {
         },
       }));
     },
-    [updateSharedWorld],
+    [pushHistorySnapshot, sharedWorld.roomFurniture, updateSharedWorld],
   );
 
   const removePlacedFurniture = useCallback(
@@ -1008,6 +1351,7 @@ export function useFriendrWorld(currentRoomId: string) {
       const list = sharedWorld.roomFurniture[roomId] || [];
       const target = list.find((f) => f.instanceId === instanceId);
       if (!target) return;
+      pushHistorySnapshot(list);
       updateSharedWorld((prev) => ({
         ...prev,
         roomFurniture: {
@@ -1020,13 +1364,14 @@ export function useFriendrWorld(currentRoomId: string) {
         ownedFurnitureIds: [...prev.ownedFurnitureIds, target.catalogId],
       }));
     },
-    [sharedWorld.roomFurniture, updateSharedWorld],
+    [pushHistorySnapshot, sharedWorld.roomFurniture, updateSharedWorld],
   );
 
   const clearRoomFurniture = useCallback(
     (roomId: string) => {
       const list = sharedWorld.roomFurniture[roomId] || [];
       if (list.length === 0) return;
+      pushHistorySnapshot(list);
       updateSharedWorld((prev) => ({
         ...prev,
         roomFurniture: {
@@ -1039,22 +1384,61 @@ export function useFriendrWorld(currentRoomId: string) {
         ownedFurnitureIds: [...prev.ownedFurnitureIds, ...list.map((l) => l.catalogId)],
       }));
     },
+    [pushHistorySnapshot, sharedWorld.roomFurniture, updateSharedWorld],
+  );
+
+  const undoFurniture = useCallback(
+    (roomId: string) => {
+      setFurnitureHistory((hist) => {
+        if (hist.past.length === 0) return hist;
+        const previous = hist.past[hist.past.length - 1];
+        const current = sharedWorld.roomFurniture[roomId] || [];
+        updateSharedWorld((prev) => ({
+          ...prev,
+          roomFurniture: { ...prev.roomFurniture, [roomId]: previous },
+        }));
+        return {
+          past: hist.past.slice(0, -1),
+          future: [current, ...hist.future],
+        };
+      });
+    },
     [sharedWorld.roomFurniture, updateSharedWorld],
   );
 
-  // Public Room Chat
+  const redoFurniture = useCallback(
+    (roomId: string) => {
+      setFurnitureHistory((hist) => {
+        if (hist.future.length === 0) return hist;
+        const nextState = hist.future[0];
+        const current = sharedWorld.roomFurniture[roomId] || [];
+        updateSharedWorld((prev) => ({
+          ...prev,
+          roomFurniture: { ...prev.roomFurniture, [roomId]: nextState },
+        }));
+        return {
+          past: [...hist.past, current],
+          future: hist.future.slice(1),
+        };
+      });
+    },
+    [sharedWorld.roomFurniture, updateSharedWorld],
+  );
+
   const sendRoomChat = useCallback(
-    (roomId: string, text: string) => {
+    (roomId: string, text: string, channel: 'room' | 'nearby' = 'room') => {
       const clean = text.trim();
       if (!clean) return;
+      const now = Date.now();
       const msg: RoomChatMessage = {
-        id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: `msg_${now}_${Math.random().toString(36).slice(2, 6)}`,
         roomId,
+        channel,
         senderId: sessionId,
         senderName: profile.loadout.displayName,
         senderVerified: profile.progression.verified,
         text: clean,
-        timestamp: Date.now(),
+        timestamp: now,
       };
       setRoomMessages((prev) => [...prev.slice(-80), msg]);
       channelRef.current?.postMessage({ type: 'room_chat', payload: msg });
@@ -1071,7 +1455,6 @@ export function useFriendrWorld(currentRoomId: string) {
     [profile.loadout.displayName, profile.progression.verified, sessionId, unlockAchievement],
   );
 
-  // Direct Messaging
   const sendDirectMessage = useCallback(
     (toId: string, toName: string, text: string) => {
       const clean = text.trim();
@@ -1083,6 +1466,7 @@ export function useFriendrWorld(currentRoomId: string) {
         toId,
         toName,
         text: clean,
+        read: true,
         timestamp: Date.now(),
       };
       setProfile((prev) => ({
@@ -1094,36 +1478,67 @@ export function useFriendrWorld(currentRoomId: string) {
         },
       }));
       channelRef.current?.postMessage({ type: 'direct_message', payload: dm });
-
-      // If messaging an ambient resident bot, reply warmly after a short pause
-      if (toId.startsWith('npc_')) {
-        window.setTimeout(() => {
-          const reply: DirectMessage = {
-            id: `dm_bot_${Date.now()}`,
-            fromId: toId,
-            fromName: toName,
-            toId: sessionId,
-            toName: profile.loadout.displayName,
-            text: `Got your note! See you around The Promenade.`,
-            timestamp: Date.now(),
-          };
-          setProfile((prev) => ({
-            ...prev,
-            directMessages: [...prev.directMessages, reply],
-          }));
-        }, 900);
-      }
     },
     [profile.loadout.displayName, sessionId],
   );
 
-  // Daily Streak & Verification toggle
+  const sendFriendRequest = useCallback(
+    (toId: string, toName: string) => {
+      if (profile.friends.includes(toId)) return;
+      const req: FriendRequestRecord = {
+        id: `freq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        fromId: sessionId,
+        fromName: profile.loadout.displayName,
+        fromHandle: profile.loadout.handle,
+        toId,
+        toName,
+        status: 'pending',
+        createdAt: Date.now(),
+      };
+      setProfile((prev) => ({
+        ...prev,
+        friendRequests: [req, ...prev.friendRequests],
+      }));
+      channelRef.current?.postMessage({ type: 'friend_request', payload: req });
+      pushToast('Request Sent', `Friend request sent to ${toName}.`, 'blue');
+    },
+    [profile.friends, profile.loadout.displayName, profile.loadout.handle, pushToast, sessionId],
+  );
+
+  const respondFriendRequest = useCallback(
+    (requestId: string, accepted: boolean) => {
+      const req = profile.friendRequests.find((r) => r.id === requestId);
+      if (!req) return;
+      setProfile((prev) => ({
+        ...prev,
+        friendRequests: prev.friendRequests.map((r) =>
+          r.id === requestId ? { ...r, status: accepted ? 'accepted' : 'declined' } : r,
+        ),
+        friends: accepted
+          ? Array.from(new Set([...prev.friends, req.fromId]))
+          : prev.friends,
+      }));
+      channelRef.current?.postMessage({
+        type: 'friend_response',
+        payload: {
+          requestId,
+          fromId: req.fromId,
+          toId: req.toId,
+          accepted,
+          responderName: profile.loadout.displayName,
+        },
+      });
+    },
+    [profile.friendRequests, profile.loadout.displayName],
+  );
+
   const claimDailyStreak = useCallback(() => {
     const today = new Date().toISOString().slice(0, 10);
     if (profile.progression.lastStreakClaimDate === today) {
       pushToast('Streak Active', 'Daily streak already claimed today.', 'pink');
       return;
     }
+    const now = Date.now();
     setProfile((prev) => ({
       ...prev,
       progression: {
@@ -1134,18 +1549,65 @@ export function useFriendrWorld(currentRoomId: string) {
         tongbao: prev.progression.tongbao + 25,
         lastStreakClaimDate: today,
       },
+      transactions: (
+        [
+          {
+            id: `tx_str_yz_${now}`,
+            currency: 'yuanzi',
+            kind: 'earn',
+            amount: 150,
+            label: 'Daily Streak Check-In',
+            timestamp: now,
+          },
+          {
+            id: `tx_str_tb_${now}`,
+            currency: 'tongbao',
+            kind: 'earn',
+            amount: 25,
+            label: 'Daily Streak Coins',
+            timestamp: now,
+          },
+          ...prev.transactions,
+        ] as WalletTransaction[]
+      ).slice(0, 80),
+      activityLogs: (
+        [
+          {
+            id: `act_str_${now}`,
+            metric: 'streaks',
+            delta: 1,
+            reason: 'Daily consistency check-in',
+            timestamp: now,
+          },
+          {
+            id: `act_str_a_${now}`,
+            metric: 'aura',
+            delta: 25,
+            reason: 'Streak social reputation bonus',
+            timestamp: now,
+          },
+          ...prev.activityLogs,
+        ] as ActivityLogEntry[]
+      ).slice(0, 80),
     }));
     pushToast('Daily Streak Claimed', '+150 Yuanzi · +25 Tongbao · +25 AURA', 'pink');
   }, [profile.progression.lastStreakClaimDate, pushToast]);
 
   const toggleVerified = useCallback(() => {
+    if (authSession?.isGuest) {
+      pushToast(
+        'Guest Restriction',
+        'Create a permanent account to verify your Friendr identity.',
+        'red',
+      );
+      return;
+    }
     setProfile((prev) => ({
       ...prev,
       progression: { ...prev.progression, verified: !prev.progression.verified },
     }));
-  }, []);
+  }, [authSession?.isGuest, pushToast]);
 
-  // Friends, Mute, Block, Report
   const toggleFriend = useCallback((peerId: string) => {
     setProfile((prev) => {
       const exists = prev.friends.includes(peerId);
@@ -1184,22 +1646,53 @@ export function useFriendrWorld(currentRoomId: string) {
   );
 
   const submitReport = useCallback(
-    (targetId: string, targetName: string, reason: string) => {
+    (
+      targetId: string,
+      targetName: string,
+      reason: string,
+      category: 'player' | 'chat' = 'player',
+    ) => {
       const report: ModerationReport = {
         id: `rep_${Date.now()}`,
         targetId,
         targetName,
         roomId: currentRoomId,
+        category,
         reason,
+        status: 'Submitted',
         createdAt: Date.now(),
       };
       setProfile((prev) => ({
         ...prev,
         reports: [report, ...prev.reports],
       }));
-      pushToast('Report Logged', `Moderation review saved for ${targetName}.`, 'blue');
+      pushNotification(
+        'social',
+        'Moderation Report Submitted',
+        `Report against ${targetName} (${reason}) logged for review.`,
+      );
+      pushToast('Report Submitted', `${targetName} reported for moderation.`, 'blue');
     },
-    [currentRoomId, pushToast],
+    [currentRoomId, pushNotification, pushToast],
+  );
+
+  const markNotificationRead = useCallback((id: string) => {
+    setProfile((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),
+    }));
+  }, []);
+
+  const markAllNotificationsRead = useCallback(() => {
+    setProfile((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) => ({ ...n, read: true })),
+    }));
+  }, []);
+
+  const unreadNotificationCount = useMemo(
+    () => profile.notifications.filter((n) => !n.read).length,
+    [profile.notifications],
   );
 
   const claimedLoftsSet = useMemo(() => {
@@ -1219,15 +1712,25 @@ export function useFriendrWorld(currentRoomId: string) {
 
   return {
     sessionId,
+    authSession,
+    isGuest: authSession?.isGuest ?? false,
+    email: authSession?.email || '',
     loadout: profile.loadout,
+    bio: profile.bio,
     progression: profile.progression,
     assignedLoftId: profile.assignedLoftId,
     ownedFurnitureIds: profile.ownedFurnitureIds,
     friends: profile.friends,
+    friendRequests: profile.friendRequests,
     blockedIds: profile.blockedIds,
     mutedIds: profile.mutedIds,
     directMessages: profile.directMessages,
+    notifications: profile.notifications,
+    unreadNotificationCount,
+    transactions: profile.transactions,
+    activityLogs: profile.activityLogs,
     reports: profile.reports,
+    settings: profile.settings,
     roomPermissions: sharedWorld.roomPermissions,
     roomFurniture: sharedWorld.roomFurniture,
     elevatorFloorMap: sharedWorld.elevatorFloorMap,
@@ -1235,9 +1738,18 @@ export function useFriendrWorld(currentRoomId: string) {
     claimedLoftsSet,
     allOtherPeers,
     peersInCurrentRoom,
+    searchablePlayers,
     currentRoomMessages,
+    canUndoFurniture: furnitureHistory.past.length > 0,
+    canRedoFurniture: furnitureHistory.future.length > 0,
     toastQueue,
     pushToast,
+    checkUsernameAvailable,
+    signInAccount,
+    createNewAccount,
+    enterAsGuest,
+    signOut,
+    requestAccountDeletion,
     getRoomOccupancy,
     canEnterRoom,
     ensureAssignedLoft,
@@ -1245,21 +1757,29 @@ export function useFriendrWorld(currentRoomId: string) {
     updateLocalTransform,
     updateLocalVoice,
     updateLoadout,
+    updateBio,
+    updateSettings,
     setRoomAccessMode,
-    claimSpecificLoft,
     canPlaceFurnitureInRoom,
     buyFurnitureItem,
     placeFurnitureInRoom,
+    moveFurnitureInRoom,
     rotatePlacedFurniture,
     removePlacedFurniture,
     clearRoomFurniture,
+    undoFurniture,
+    redoFurniture,
     sendRoomChat,
     sendDirectMessage,
+    sendFriendRequest,
+    respondFriendRequest,
     claimDailyStreak,
     toggleVerified,
     toggleFriend,
     toggleMute,
     toggleBlock,
     submitReport,
+    markNotificationRead,
+    markAllNotificationsRead,
   };
 }

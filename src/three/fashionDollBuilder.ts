@@ -472,3 +472,15 @@ export function updateFashionDollVoiceVisual(
   rig.voiceRangeRing.visible = showRangeRing || isTalking;
   rig.voiceRangeRing.scale.set(radius, 1, radius);
 }
+
+export function setFashionDollPose(rig: FashionDollRig, isSitting: boolean) {
+  if (isSitting) {
+    rig.bodyRoot.position.y = -0.38;
+    rig.leftLeg.rotation.x = -Math.PI * 0.45;
+    rig.rightLeg.rotation.x = -Math.PI * 0.45;
+    rig.leftArm.rotation.x = -0.32;
+    rig.rightArm.rotation.x = -0.32;
+  } else {
+    rig.bodyRoot.position.y = 0;
+  }
+}

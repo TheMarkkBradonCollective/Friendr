@@ -81,7 +81,7 @@ export function getRoomShell(
     return {
       id: roomId,
       title: `Lift Car ${el.id}`,
-      subtitle: `Moving Room · Currently at ${currentFloor}`,
+      subtitle: `Floor ${currentFloor} · Cap ${el.capacity}`,
       kind: 'elevator',
       floorId: currentFloor,
       width: el.carWidth, // 11
@@ -134,7 +134,7 @@ export function getRoomShell(
     return {
       id: roomId,
       title: `${shop.name} — ${shop.category}`,
-      subtitle: shop.isBig ? 'Lower Level · Big Shop Shell' : 'Lower Level · Shop Shell',
+      subtitle: shop.isBig ? 'Lower Level · Flagship Store' : 'Lower Level · Boutique',
       kind: 'shop',
       floorId: 'LL',
       width: shop.width,
@@ -166,7 +166,7 @@ export function getRoomShell(
     return {
       id: loft.id,
       title: `Loft ${loft.id}`,
-      subtitle: `${loft.floorId} · Private Loft Shell (Room #${loft.roomNumber})`,
+      subtitle: `${loft.floorId} · Private Loft #${loft.roomNumber}`,
       kind: 'loft',
       floorId: loft.floorId,
       width: loft.width, // 8
@@ -176,7 +176,7 @@ export function getRoomShell(
         {
           id: `LOFT-EXIT-${loft.id}`,
           label: `Exit to ${loft.floorId} Lounge`,
-          sublabel: `South Door · 0.90 x 2.10 m`,
+          sublabel: `To ${loft.floorId} Lounge`,
           targetRoomId: loft.floorId,
           wall: 'south',
           x: 0,
@@ -356,7 +356,7 @@ export function getRoomShell(
     return {
       id: wing.id,
       title: wing.name,
-      subtitle: `${wing.floorId} · Separate ${wing.kind === 'back-hall' ? 'Back Hall' : 'Wing'} Room Shell`,
+      subtitle: `${wing.floorId} · ${wing.kind === 'back-hall' ? 'Back Hall' : 'Wing'}`,
       kind: wing.kind === 'back-hall' ? 'back-hall' : 'wing',
       floorId: wing.floorId,
       width: wing.width,
@@ -504,10 +504,10 @@ export function getRoomShell(
     title: floor.name,
     subtitle:
       floor.id === 'R'
-        ? 'Open Rooftop Shell · Covers Loft Wings Below'
+        ? 'Open Rooftop Terrace'
         : floor.hasLofts
-          ? `Central Lounge Shell · 20 Separate Loft Rooms`
-          : `Central Concourse Shell`,
+          ? 'Residential Lounge · 20 Lofts'
+          : 'Main Concourse',
     kind: floor.id === 'R' ? 'roof' : 'concourse',
     floorId: floor.id,
     width: floor.width,

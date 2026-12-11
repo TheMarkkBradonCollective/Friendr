@@ -5,6 +5,7 @@ export interface PromenadeMaterials {
   wingFloor: THREE.MeshStandardMaterial;
   roofDeck: THREE.MeshStandardMaterial;
   wallBody: THREE.MeshStandardMaterial;
+  exteriorBrick: THREE.MeshStandardMaterial;
   wallCap: THREE.MeshStandardMaterial;
   facadeGlass: THREE.MeshPhysicalMaterial;
   doorLeaf: THREE.MeshStandardMaterial;
@@ -132,6 +133,129 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createBrickTextures(maxAnisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const cCtx = colorCanvas.getContext('2d')!;
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d')!;
+
+  // Mortar bed
+  cCtx.fillStyle = '#D5CDC1';
+  cCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#484848';
+  bCtx.fillRect(0, 0, size, size);
+
+  const rows = 16;
+  const cols = 8;
+  const rowH = size / rows;
+  const colW = size / cols;
+  const mortar = 3.2;
+
+  const palette = [
+    '#9F4D3E',
+    '#AA5645',
+    '#914234',
+    '#B4614E',
+    '#873E31',
+    '#A45242',
+    '#7C3A2F',
+    '#984A3B',
+  ];
+
+  // Deterministic pseudo-random per brick cell
+  const hash = (r: number, c: number) => {
+    const n = Math.sin(r * 127.1 + c * 311.7) * 43758.5453;
+    return n - Math.floor(n);
+  };
+
+  for (let r = 0; r < rows; r++) {
+    const offset = r % 2 === 1 ? colW * 0.5 : 0;
+    for (let c = -1; c <= cols; c++) {
+      const h = hash(r, (c + cols) % cols);
+      const baseHex = palette[Math.floor(h * palette.length) % palette.length];
+      const bx = c * colW + offset + mortar * 0.5;
+      const by = r * rowH + mortar * 0.5;
+      const bw = colW - mortar;
+      const bh = rowH - mortar;
+
+      cCtx.fillStyle = baseHex;
+      cCtx.fillRect(bx, by, bw, bh);
+
+      // Subtle top highlight & bottom kiln shadow on each brick face
+      cCtx.fillStyle = 'rgba(255, 232, 214, 0.08)';
+      cCtx.fillRect(bx, by, bw, 3);
+      cCtx.fillStyle = 'rgba(30, 14, 12, 0.14)';
+      cCtx.fillRect(bx, by + bh - 3, bw, 3);
+
+      // Fine mineral speckle inside brick
+      for (let s = 0; s < 5; s++) {
+        const sh = hash(r * 7 + s, c * 13 + s);
+        cCtx.fillStyle = s % 2 === 0 ? 'rgba(35,16,12,0.12)' : 'rgba(240,210,190,0.08)';
+        cCtx.fillRect(bx + sh * (bw - 4), by + ((sh * 9.7) % 1) * (bh - 3), 3, 2);
+      }
+
+      // Raised brick relief in bump map
+      const lum = Math.round(185 + h * 45);
+      bCtx.fillStyle = `rgb(${lum},${lum},${lum})`;
+      bCtx.fillRect(bx, by, bw, bh);
+    }
+  }
+
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = maxAnisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = maxAnisotropy;
+
+  return { map, bumpMap };
+}
+
+export function applyWorldBoxBrickUVs(
+  geo: THREE.BoxGeometry,
+  w: number,
+  h: number,
+  d: number,
+  tileWorldSize = 5.5,
+): THREE.BoxGeometry {
+  const uv = geo.attributes.uv;
+  if (!uv) return geo;
+  // BoxGeometry face order: +X (d,h), -X (d,h), +Y (w,d), -Y (w,d), +Z (w,h), -Z (w,h)
+  const faceDims: [number, number][] = [
+    [d, h],
+    [d, h],
+    [w, d],
+    [w, d],
+    [w, h],
+    [w, h],
+  ];
+  for (let f = 0; f < 6; f++) {
+    const [fw, fh] = faceDims[f];
+    const su = Math.max(0.15, fw / tileWorldSize);
+    const sv = Math.max(0.15, fh / tileWorldSize);
+    const base = f * 4;
+    for (let v = 0; v < 4; v++) {
+      const idx = base + v;
+      uv.setXY(idx, uv.getX(idx) * su, uv.getY(idx) * sv);
+    }
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
 export function createPromenadeMaterials(
   isSoftwareGl: boolean,
   maxAnisotropy: number,
@@ -175,6 +299,9 @@ export function createPromenadeMaterials(
   const shadowTex = createContactShadowTexture();
   textures.push(shadowTex);
 
+  const brickTex = createBrickTextures(maxAnisotropy);
+  textures.push(brickTex.map, brickTex.bumpMap);
+
   const floorSlab = new THREE.MeshStandardMaterial({
     map: coreTex,
     roughness: 0.74,
@@ -197,6 +324,14 @@ export function createPromenadeMaterials(
     color: 0xf7f6f1,
     roughness: 0.64,
     metalness: 0.04,
+  });
+
+  const exteriorBrick = new THREE.MeshStandardMaterial({
+    map: brickTex.map,
+    bumpMap: brickTex.bumpMap,
+    bumpScale: 0.085,
+    roughness: 0.86,
+    metalness: 0.02,
   });
 
   const wallCap = new THREE.MeshStandardMaterial({
@@ -334,6 +469,7 @@ export function createPromenadeMaterials(
     wingFloor,
     roofDeck,
     wallBody,
+    exteriorBrick,
     wallCap,
     facadeGlass,
     doorLeaf,
@@ -358,6 +494,7 @@ export function createPromenadeMaterials(
     wingFloor,
     roofDeck,
     wallBody,
+    exteriorBrick,
     wallCap,
     facadeGlass,
     doorLeaf,

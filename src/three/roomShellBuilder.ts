@@ -5,7 +5,7 @@ import {
   SINGLE_DOOR_WIDTH,
 } from '../data/promenadeSpec';
 import { RoomPortal, RoomShellSpec } from '../data/roomShells';
-import { PromenadeMaterials } from './materials';
+import { PromenadeMaterials, applyWorldBoxBrickUVs } from './materials';
 
 export interface ExplorerAvatarRig {
   group: THREE.Group;
@@ -169,6 +169,31 @@ export function createExplorerAvatar(mats: PromenadeMaterials): ExplorerAvatarRi
   };
 }
 
+function isExteriorShellWall(
+  spec: RoomShellSpec,
+  wallSide: 'north' | 'south' | 'west' | 'east',
+): boolean {
+  if (spec.kind === 'roof') return true;
+  if (spec.kind === 'elevator') return false;
+  if (spec.kind === 'shop' || spec.kind === 'loft') {
+    return wallSide === 'north';
+  }
+  if (spec.kind === 'wing') {
+    if (spec.id === 'L2-NORTH-WING') {
+      return wallSide === 'north' || wallSide === 'west' || wallSide === 'east';
+    }
+    return wallSide === 'north' || wallSide === 'south';
+  }
+  if (spec.kind === 'back-hall') {
+    if (spec.id.includes('WEST')) return wallSide !== 'east';
+    return wallSide !== 'west';
+  }
+  // Core concourse floors
+  if (spec.floorId === 'L1') return wallSide === 'north' || wallSide === 'south';
+  if (spec.floorId === 'L2') return wallSide === 'south';
+  return wallSide === 'north' || wallSide === 'south';
+}
+
 export function buildIsoRoomShell(
   spec: RoomShellSpec,
   mats: PromenadeMaterials,
@@ -249,18 +274,32 @@ export function buildIsoRoomShell(
     const sorted = [...portalsOnWall].sort((a, b) => (isNS ? a.x - b.x : a.z - b.z));
     let cursor = -length / 2;
     const insideSign: 1 | -1 = wallSide === 'north' || wallSide === 'west' ? 1 : -1;
+    const isExtWall = isExteriorShellWall(spec, wallSide);
+    const dualWallMat: THREE.Material | THREE.Material[] = isExtWall
+      ? [
+          mats.exteriorBrick,
+          mats.exteriorBrick,
+          mats.wallBody,
+          mats.wallBody,
+          insideSign === 1 ? mats.wallBody : mats.exteriorBrick,
+          insideSign === 1 ? mats.exteriorBrick : mats.wallBody,
+        ]
+      : mats.wallBody;
 
     const addSeg = (
       segLen: number,
       centerPos: number,
       segH: number,
       yBase: number,
-      mat: THREE.Material,
+      mat: THREE.Material | THREE.Material[],
       thick = wallThick,
       castShadow = !isCutawayFront,
     ) => {
       if (segLen <= 0.04 || segH <= 0.04) return;
       const g = new THREE.BoxGeometry(segLen, segH, thick);
+      if (Array.isArray(mat)) {
+        applyWorldBoxBrickUVs(g, segLen, segH, thick);
+      }
       geos.push(g);
       const m = new THREE.Mesh(g, mat);
       m.position.set(centerPos, yBase + segH / 2, 0);
@@ -280,8 +319,8 @@ export function buildIsoRoomShell(
         const spanLeft = cx - segW / 2;
 
         // Wall below & above window
-        addSeg(segW, cx, sillH, 0, mats.wallBody);
-        addSeg(segW, cx, headerH, sillH + winH, mats.wallBody);
+        addSeg(segW, cx, sillH, 0, dualWallMat);
+        addSeg(segW, cx, headerH, sillH + winH, dualWallMat);
         // Sill & head trim frame
         addSeg(segW, cx, 0.14, sillH, mats.doorFrame, wallThick + 0.14, false);
         addSeg(segW, cx, 0.12, sillH + winH - 0.12, mats.doorFrame, wallThick + 0.08, false);
@@ -299,7 +338,7 @@ export function buildIsoRoomShell(
         // Wall top cap
         addSeg(segW, cx, 0.24, height, mats.wallCap);
       } else {
-        addSeg(segW, cx, height, 0, mats.wallBody);
+        addSeg(segW, cx, height, 0, dualWallMat);
         addSeg(segW, cx, 0.24, height, mats.wallCap);
       }
     };
@@ -351,7 +390,7 @@ export function buildIsoRoomShell(
       addSeg(0.18, end - 0.09, frameH, 0, mats.doorFrame, wallThick + 0.1);
       if (!isCutawayFront) {
         addSeg(p.width, center, 0.16, frameH - 0.16, mats.doorFrame, wallThick + 0.1, false);
-        addSeg(p.width, center, Math.max(0.2, height - doorH), doorH, mats.wallBody);
+        addSeg(p.width, center, Math.max(0.2, height - doorH), doorH, dualWallMat);
         addSeg(p.width, center, 0.24, height, mats.wallCap);
       }
 
@@ -416,7 +455,7 @@ export function buildIsoRoomShell(
           return Math.abs(pos - c) < p.width / 2 + 1.5;
         });
         if (!blockedByDoor) {
-          addSeg(1.15, pos, height, 0, mats.wallBody, wallThick + 0.45, true);
+          addSeg(1.15, pos, height, 0, dualWallMat, wallThick + 0.45, true);
         }
       }
     }
@@ -442,9 +481,26 @@ export function buildIsoRoomShell(
 
   // NW corner structural column on full-height shells
   if (spec.kind !== 'roof') {
-    const colGeo = new THREE.BoxGeometry(1.1, backH + 0.24, 1.1);
+    const colGeo = applyWorldBoxBrickUVs(
+      new THREE.BoxGeometry(1.1, backH + 0.24, 1.1),
+      1.1,
+      backH + 0.24,
+      1.1,
+    );
     geos.push(colGeo);
-    const col = new THREE.Mesh(colGeo, mats.wallBody);
+    const hasExtNW =
+      isExteriorShellWall(spec, 'north') || isExteriorShellWall(spec, 'west');
+    const colMat: THREE.Material | THREE.Material[] = hasExtNW
+      ? [
+          mats.wallBody,
+          mats.exteriorBrick,
+          mats.wallCap,
+          mats.wallBody,
+          mats.wallBody,
+          mats.exteriorBrick,
+        ]
+      : mats.wallBody;
+    const col = new THREE.Mesh(colGeo, colMat);
     col.position.set(-w / 2, (backH + 0.24) / 2, -d / 2);
     col.castShadow = true;
     col.receiveShadow = true;

@@ -1,14 +1,18 @@
 import React, { useState } from 'react';
 import {
   Award,
+  Bell,
   CheckCircle2,
   Coins,
   DoorClosed,
   Home,
+  Info,
+  LayoutDashboard,
   Lock,
   MessageSquare,
   RotateCw,
   Send,
+  Settings,
   ShieldAlert,
   Sofa,
   Trash2,
@@ -22,7 +26,6 @@ import {
   ACHIEVEMENTS_CATALOG,
   AvatarLoadout,
   DirectMessage,
-  ModerationReport,
   PeerAvatarState,
   PlacedFurnitureItem,
   PlayerProgression,
@@ -51,7 +54,6 @@ interface FriendrMenuDrawerProps {
   friends: string[];
   mutedIds: string[];
   directMessages: DirectMessage[];
-  reports: ModerationReport[];
   dmTargetPeerId: string | null;
   onSelectDmPeer: (id: string | null) => void;
   onGoToAssignedLoft: () => void;
@@ -68,7 +70,12 @@ interface FriendrMenuDrawerProps {
   onToggleFriend: (id: string) => void;
   onToggleMute: (id: string) => void;
   onToggleBlock: (id: string, name: string) => void;
+  unreadNotificationCount?: number;
   onInspectPeer: (peer: PeerAvatarState) => void;
+  onOpenDashboard?: (sub?: 'overview' | 'notifications' | 'achievements' | 'wallet' | 'marketplace') => void;
+  onOpenSettings?: () => void;
+  onOpenRoomInfo?: () => void;
+  onToggleBuildMode?: () => void;
   onClose: () => void;
 }
 
@@ -89,7 +96,6 @@ export const FriendrMenuDrawer: React.FC<FriendrMenuDrawerProps> = ({
   friends,
   mutedIds,
   directMessages,
-  reports,
   dmTargetPeerId,
   onSelectDmPeer,
   onGoToAssignedLoft,
@@ -106,7 +112,12 @@ export const FriendrMenuDrawer: React.FC<FriendrMenuDrawerProps> = ({
   onToggleFriend,
   onToggleMute,
   onToggleBlock,
+  unreadNotificationCount = 0,
   onInspectPeer,
+  onOpenDashboard,
+  onOpenSettings,
+  onOpenRoomInfo,
+  onToggleBuildMode,
   onClose,
 }) => {
   const [dmDraft, setDmDraft] = useState('');
@@ -149,15 +160,76 @@ export const FriendrMenuDrawer: React.FC<FriendrMenuDrawerProps> = ({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close Menu"
-          className="p-1.5 rounded-lg text-[#5C6370] hover:bg-[#F3F3EE] hover:text-[#181A1F] cursor-pointer"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1">
+          {onOpenDashboard && (
+            <button
+              type="button"
+              onClick={() => onOpenDashboard('notifications')}
+              title="Notifications"
+              className="relative p-1.5 rounded-lg text-[#5C6370] hover:bg-[#F3F3EE] hover:text-[#181A1F] cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotificationCount > 0 && (
+                <span className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-[#F28FB1]" />
+              )}
+            </button>
+          )}
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title="Settings"
+              className="p-1.5 rounded-lg text-[#5C6370] hover:bg-[#F3F3EE] hover:text-[#181A1F] cursor-pointer"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Menu"
+            className="p-1.5 rounded-lg text-[#5C6370] hover:bg-[#F3F3EE] hover:text-[#181A1F] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
+
+      {/* Quick Social & Room Shortcuts */}
+      {(onOpenDashboard || onOpenRoomInfo || onToggleBuildMode) && (
+        <div className="px-4 py-2 border-b border-[#181A1F]/10 bg-[#FFFFFF] flex flex-wrap gap-1.5">
+          {onOpenDashboard && (
+            <button
+              type="button"
+              onClick={() => onOpenDashboard('overview')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium bg-[#FAFAF7] hover:bg-[#EAEAE3] border border-[#181A1F]/10 rounded-lg cursor-pointer"
+            >
+              <LayoutDashboard className="w-3.5 h-3.5 text-[#6242BA]" />
+              <span>Dashboard</span>
+            </button>
+          )}
+          {onOpenRoomInfo && (
+            <button
+              type="button"
+              onClick={onOpenRoomInfo}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium bg-[#FAFAF7] hover:bg-[#EAEAE3] border border-[#181A1F]/10 rounded-lg cursor-pointer"
+            >
+              <Info className="w-3.5 h-3.5 text-[#267AA8]" />
+              <span>Room Info</span>
+            </button>
+          )}
+          {onToggleBuildMode && canDecorateCurrentRoom && (
+            <button
+              type="button"
+              onClick={onToggleBuildMode}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium bg-[#F6F3FE] hover:bg-[#ECE5FD] border border-[#9D7CF4]/35 text-[#6242BA] rounded-lg cursor-pointer"
+            >
+              <Sofa className="w-3.5 h-3.5" />
+              <span>Build Mode</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Tab Strip */}
       <div className="px-4 py-2 border-b border-[#181A1F]/10 bg-[#FAFAF7] grid grid-cols-4 gap-1">
@@ -368,9 +440,6 @@ export const FriendrMenuDrawer: React.FC<FriendrMenuDrawerProps> = ({
                     </button>
                   ))}
                 </div>
-                <p className="mt-1.5 text-[11px] text-[#68707D]">
-                  Tip: Try visiting L3-R20 (Nadia V.) on Level 3 to test locked-door enforcement.
-                </p>
               </div>
             </div>
 
@@ -476,8 +545,6 @@ export const FriendrMenuDrawer: React.FC<FriendrMenuDrawerProps> = ({
                           {item.yuanziPrice > 0
                             ? `${item.yuanziPrice} Yuanzi`
                             : `${item.tongbaoPrice} Tongbao`}
-                          {' · '}
-                          {item.width}x{item.depth}u
                         </p>
                       </div>
 
@@ -513,87 +580,93 @@ export const FriendrMenuDrawer: React.FC<FriendrMenuDrawerProps> = ({
 
         {activeTab === 'people' && (
           <>
-            {/* Active Residents & Peers */}
+            {/* Active Players */}
             <div>
               <h3 className="text-xs font-semibold text-[#181A1F] mb-2">
-                Promenade Presence ({allPeers.length} online / residents)
+                Online Players ({allPeers.length})
               </h3>
-              <div className="space-y-2">
-                {allPeers.map((peer) => {
-                  const isFriend = friends.includes(peer.id);
-                  const isMuted = mutedIds.includes(peer.id);
-                  return (
-                    <div
-                      key={peer.id}
-                      className="p-3 rounded-xl border border-[#181A1F]/10 bg-[#FAFAF7] flex items-center justify-between gap-2"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onInspectPeer(peer)}
-                        className="text-left min-w-0 cursor-pointer"
+              {allPeers.length === 0 ? (
+                <p className="p-3 rounded-xl border border-[#181A1F]/8 bg-[#FAFAF7] text-xs text-[#68707D]">
+                  No other players online right now.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {allPeers.map((peer) => {
+                    const isFriend = friends.includes(peer.id);
+                    const isMuted = mutedIds.includes(peer.id);
+                    return (
+                      <div
+                        key={peer.id}
+                        className="p-3 rounded-xl border border-[#181A1F]/10 bg-[#FAFAF7] flex items-center justify-between gap-2"
                       >
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-semibold text-[#181A1F] truncate">
-                            {peer.loadout.displayName}
-                          </span>
-                          {peer.verified && (
-                            <span className="text-[10px] font-bold text-[#2BA866]">✓</span>
-                          )}
-                          {isFriend && (
-                            <span className="text-[10px] font-mono text-[#F28FB1]">Friend</span>
-                          )}
-                        </div>
-                        <p className="text-[11px] font-mono text-[#68707D]">
-                          In {peer.roomId} · AURA {peer.aura}
-                        </p>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onInspectPeer(peer)}
+                          className="text-left min-w-0 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-semibold text-[#181A1F] truncate">
+                              {peer.loadout.displayName}
+                            </span>
+                            {peer.verified && (
+                              <span className="text-[10px] font-bold text-[#2BA866]">✓</span>
+                            )}
+                            {isFriend && (
+                              <span className="text-[10px] font-mono text-[#F28FB1]">Friend</span>
+                            )}
+                          </div>
+                          <p className="text-[11px] font-mono text-[#68707D]">
+                            In {peer.roomId} · AURA {peer.aura}
+                          </p>
+                        </button>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onSelectDmPeer(peer.id)}
-                          title="Direct Message"
-                          className="p-1.5 rounded-md bg-[#FFFFFF] border border-[#181A1F]/10 hover:bg-[#E5F4FC] cursor-pointer"
-                        >
-                          <MessageSquare className="w-3.5 h-3.5 text-[#181A1F]" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onToggleFriend(peer.id)}
-                          title={isFriend ? 'Remove Friend' : 'Add Friend'}
-                          className={`p-1.5 rounded-md border cursor-pointer ${
-                            isFriend
-                              ? 'bg-[#FCE8EF] border-[#F28FB1] text-[#B63D69]'
-                              : 'bg-[#FFFFFF] border-[#181A1F]/10 text-[#181A1F]'
-                          }`}
-                        >
-                          <UserPlus className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onToggleMute(peer.id)}
-                          title={isMuted ? 'Unmute Voice' : 'Mute Voice'}
-                          className="p-1.5 rounded-md bg-[#FFFFFF] border border-[#181A1F]/10 hover:bg-[#F3F3EE] cursor-pointer"
-                        >
-                          {isMuted ? (
-                            <VolumeX className="w-3.5 h-3.5 text-[#B63D69]" />
-                          ) : (
-                            <Volume2 className="w-3.5 h-3.5 text-[#181A1F]" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onToggleBlock(peer.id, peer.loadout.displayName)}
-                          title="Block User"
-                          className="p-1.5 rounded-md bg-[#FFFFFF] border border-[#181A1F]/10 hover:bg-[#FCE8EF] text-[#5C6370] cursor-pointer"
-                        >
-                          <ShieldAlert className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onSelectDmPeer(peer.id)}
+                            title="Direct Message"
+                            className="p-1.5 rounded-md bg-[#FFFFFF] border border-[#181A1F]/10 hover:bg-[#E5F4FC] cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5 text-[#181A1F]" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onToggleFriend(peer.id)}
+                            title={isFriend ? 'Remove Friend' : 'Add Friend'}
+                            className={`p-1.5 rounded-md border cursor-pointer ${
+                              isFriend
+                                ? 'bg-[#FCE8EF] border-[#F28FB1] text-[#B63D69]'
+                                : 'bg-[#FFFFFF] border-[#181A1F]/10 text-[#181A1F]'
+                            }`}
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onToggleMute(peer.id)}
+                            title={isMuted ? 'Unmute Voice' : 'Mute Voice'}
+                            className="p-1.5 rounded-md bg-[#FFFFFF] border border-[#181A1F]/10 hover:bg-[#F3F3EE] cursor-pointer"
+                          >
+                            {isMuted ? (
+                              <VolumeX className="w-3.5 h-3.5 text-[#B63D69]" />
+                            ) : (
+                              <Volume2 className="w-3.5 h-3.5 text-[#181A1F]" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onToggleBlock(peer.id, peer.loadout.displayName)}
+                            title="Block User"
+                            className="p-1.5 rounded-md bg-[#FFFFFF] border border-[#181A1F]/10 hover:bg-[#FCE8EF] text-[#5C6370] cursor-pointer"
+                          >
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Direct Messaging Thread */}
@@ -657,23 +730,17 @@ export const FriendrMenuDrawer: React.FC<FriendrMenuDrawerProps> = ({
                 </form>
               </div>
             )}
-
-            {reports.length > 0 && (
-              <div className="text-[11px] text-[#68707D]">
-                Moderation log: {reports.length} local report(s) recorded.
-              </div>
-            )}
           </>
         )}
 
         {activeTab === 'controls' && (
           <div className="space-y-3">
             <h3 className="text-xs font-semibold text-[#181A1F]">
-              Desktop & Mobile Controls
+              Controls &amp; Shortcuts
             </h3>
             <div className="divide-y divide-[#181A1F]/8 border border-[#181A1F]/10 rounded-xl bg-[#FAFAF7]">
               {[
-                ['WASD / Arrows / Click', 'Walk inside current room shell'],
+                ['WASD / Arrows / Click', 'Walk inside current room'],
                 ['T (Hold)', 'Push-to-Talk proximity voice'],
                 ['C', 'Open / Focus public room chat'],
                 ['R', 'Cycle Voice Range (or Rotate furniture)'],
@@ -690,9 +757,6 @@ export const FriendrMenuDrawer: React.FC<FriendrMenuDrawerProps> = ({
                 </div>
               ))}
             </div>
-            <p className="text-[11px] text-[#68707D]">
-              Multi-tab tip: Open a second browser tab to test live local multiplayer, elevator sharing, room capacity, and direct messaging between tabs.
-            </p>
           </div>
         )}
       </div>

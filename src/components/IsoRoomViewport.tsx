@@ -5,15 +5,18 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   AvatarLoadout,
   CameraViewMode,
+  ContextualInteraction,
   IsoZoomPreset,
   PeerAvatarState,
   PlacedFurnitureItem,
   VoiceRangeMode,
 } from '../data/friendrTypes';
+import { FURNITURE_BY_ID } from '../data/furnitureCatalog';
 import { RoomPortal, RoomShellSpec } from '../data/roomShells';
 import {
   FashionDollRig,
   createFashionDollAvatar,
+  setFashionDollPose,
   updateFashionDollVoiceVisual,
 } from '../three/fashionDollBuilder';
 import {
@@ -38,16 +41,22 @@ interface IsoRoomViewportProps {
   voiceRange: VoiceRangeMode;
   showVoiceRangeHint: boolean;
   decorateMode: boolean;
+  showPlacementGrid?: boolean;
   placingCatalogId: string | null;
+  movingInstanceId?: string | null;
   placingRotationDeg: number;
+  sitTarget?: { x: number; z: number; yaw: number; nonce: number } | null;
   spawnRequest: { x: number; z: number; nonce: number };
   walkTargetPortal: { portal: RoomPortal; nonce: number } | null;
   mobileMoveVec: { x: number; z: number };
   onEnterPortal: (portal: RoomPortal) => void;
   onNearbyPortalChange: (portal: RoomPortal | null) => void;
-  onAvatarCoordsChange: (coords: { x: number; z: number; yaw: number; isMoving: boolean }) => void;
+  onAvatarCoordsChange: (coords: { x: number; z: number; yaw: number; isMoving: boolean; isSitting?: boolean }) => void;
   onSelectPeer: (peer: PeerAvatarState) => void;
+  onContextualInteract?: (interaction: ContextualInteraction) => void;
+  onStandUp?: () => void;
   onPlaceFurnitureAt: (x: number, z: number) => void;
+  onMoveFurnitureAt?: (instanceId: string, x: number, z: number) => void;
   onSelectPlacedFurniture: (instanceId: string) => void;
 }
 
@@ -99,8 +108,11 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
   voiceRange,
   showVoiceRangeHint,
   decorateMode,
+  showPlacementGrid = true,
   placingCatalogId,
+  movingInstanceId = null,
   placingRotationDeg,
+  sitTarget = null,
   spawnRequest,
   walkTargetPortal,
   mobileMoveVec,
@@ -108,7 +120,10 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
   onNearbyPortalChange,
   onAvatarCoordsChange,
   onSelectPeer,
+  onContextualInteract,
+  onStandUp,
   onPlaceFurnitureAt,
+  onMoveFurnitureAt,
   onSelectPlacedFurniture,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -129,14 +144,20 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     voiceRange,
     showVoiceRangeHint,
     decorateMode,
+    showPlacementGrid,
     placingCatalogId,
+    movingInstanceId,
     placingRotationDeg,
+    sitTarget,
     mobileMoveVec,
     onEnterPortal,
     onNearbyPortalChange,
     onAvatarCoordsChange,
     onSelectPeer,
+    onContextualInteract,
+    onStandUp,
     onPlaceFurnitureAt,
+    onMoveFurnitureAt,
     onSelectPlacedFurniture,
   });
   propsRef.current = {
@@ -153,14 +174,20 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     voiceRange,
     showVoiceRangeHint,
     decorateMode,
+    showPlacementGrid,
     placingCatalogId,
+    movingInstanceId,
     placingRotationDeg,
+    sitTarget,
     mobileMoveVec,
     onEnterPortal,
     onNearbyPortalChange,
     onAvatarCoordsChange,
     onSelectPeer,
+    onContextualInteract,
+    onStandUp,
     onPlaceFurnitureAt,
+    onMoveFurnitureAt,
     onSelectPlacedFurniture,
   };
 
@@ -170,6 +197,8 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     syncPeers: (peers: PeerAvatarState[], muted: string[]) => void;
     syncFurniture: (items: PlacedFurnitureItem[]) => void;
     syncGhostFurniture: (catalogId: string | null, rotDeg: number) => void;
+    syncPlacementGrid: (visible: boolean) => void;
+    applySitPose: (target: { x: number; z: number; yaw: number } | null) => void;
     applyCameraMode: (view: CameraViewMode, zoomPreset: IsoZoomPreset) => void;
     walkToPortal: (portal: RoomPortal) => void;
     requestRender: () => void;
@@ -323,6 +352,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     let ghostPos = { x: 0, z: 0 };
 
     let currentShell: BuiltRoomShell | null = null;
+    let placementGrid: THREE.GridHelper | null = null;
     let activeSpec = propsRef.current.roomSpec;
 
     const avatarState = {
@@ -336,6 +366,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       lastReport: 0,
       lastLabelReport: 0,
       isMoving: false,
+      isSitting: false,
     };
 
     const keys: Record<string, boolean> = {};
@@ -438,6 +469,33 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       requestRender();
     }
 
+    function syncPlacementGrid(visible: boolean) {
+      if (placementGrid) {
+        placementGrid.visible = visible;
+      }
+      requestRender();
+    }
+
+    function applySitPose(target: { x: number; z: number; yaw: number } | null) {
+      if (target) {
+        avatarState.isSitting = true;
+        avatarState.destX = null;
+        avatarState.destZ = null;
+        avatarState.pendingPortal = null;
+        destRing.visible = false;
+        avatarState.x = target.x;
+        avatarState.z = target.z;
+        avatarState.yaw = target.yaw;
+        localAvatar.group.position.set(target.x, 0, target.z);
+        localAvatar.group.rotation.y = target.yaw;
+        setFashionDollPose(localAvatar, true);
+      } else {
+        avatarState.isSitting = false;
+        setFashionDollPose(localAvatar, false);
+      }
+      requestRender();
+    }
+
     function applyCameraMode(view: CameraViewMode, zoomPreset: IsoZoomPreset) {
       if (view === 'isometric') {
         activeCam = orthoCam;
@@ -499,9 +557,21 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         scene.remove(currentShell.group);
         currentShell.dispose();
       }
+      if (placementGrid) {
+        scene.remove(placementGrid);
+        placementGrid.dispose();
+        placementGrid = null;
+      }
       activeSpec = spec;
       currentShell = buildIsoRoomShell(spec, mats, claimed);
       scene.add(currentShell.group);
+
+      const gridSize = Math.max(spec.width, spec.depth);
+      const gridDivs = Math.max(8, Math.round(gridSize));
+      placementGrid = new THREE.GridHelper(gridSize, gridDivs, 0x9d7cf4, 0xd8d5e8);
+      placementGrid.position.y = 0.025;
+      placementGrid.visible = Boolean(propsRef.current.decorateMode && propsRef.current.showPlacementGrid);
+      scene.add(placementGrid);
 
       const hw = Math.max(0.6, spec.width / 2 - 0.85);
       const hd = Math.max(0.6, spec.depth / 2 - 0.85);
@@ -511,6 +581,8 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       avatarState.destZ = null;
       avatarState.pendingPortal = null;
       avatarState.lastNearbyId = null;
+      avatarState.isSitting = false;
+      setFashionDollPose(localAvatar, false);
       destRing.visible = false;
 
       localAvatar.group.position.set(avatarState.x, 0, avatarState.z);
@@ -521,6 +593,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         z: avatarState.z,
         yaw: avatarState.yaw,
         isMoving: false,
+        isSitting: false,
       });
       requestRender();
     }
@@ -645,6 +718,11 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       }
 
       if (Math.abs(vx) > 0.01 || Math.abs(vz) > 0.01) {
+        if (avatarState.isSitting) {
+          avatarState.isSitting = false;
+          setFashionDollPose(localAvatar, false);
+          p.onStandUp?.();
+        }
         avatarState.isMoving = true;
         const hw = Math.max(0.6, activeSpec.width / 2 - 0.85);
         const hd = Math.max(0.6, activeSpec.depth / 2 - 0.85);
@@ -669,11 +747,15 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         active = true;
       } else {
         avatarState.isMoving = false;
-        localAvatar.leftLeg.rotation.x = THREE.MathUtils.damp(localAvatar.leftLeg.rotation.x, 0, 12, dt);
-        localAvatar.rightLeg.rotation.x = THREE.MathUtils.damp(localAvatar.rightLeg.rotation.x, 0, 12, dt);
-        localAvatar.leftArm.rotation.x = THREE.MathUtils.damp(localAvatar.leftArm.rotation.x, 0, 12, dt);
-        localAvatar.rightArm.rotation.x = THREE.MathUtils.damp(localAvatar.rightArm.rotation.x, 0, 12, dt);
-        if (Math.abs(localAvatar.leftLeg.rotation.x) > 0.01) active = true;
+        if (avatarState.isSitting) {
+          setFashionDollPose(localAvatar, true);
+        } else {
+          localAvatar.leftLeg.rotation.x = THREE.MathUtils.damp(localAvatar.leftLeg.rotation.x, 0, 12, dt);
+          localAvatar.rightLeg.rotation.x = THREE.MathUtils.damp(localAvatar.rightLeg.rotation.x, 0, 12, dt);
+          localAvatar.leftArm.rotation.x = THREE.MathUtils.damp(localAvatar.leftArm.rotation.x, 0, 12, dt);
+          localAvatar.rightArm.rotation.x = THREE.MathUtils.damp(localAvatar.rightArm.rotation.x, 0, 12, dt);
+          if (Math.abs(localAvatar.leftLeg.rotation.x) > 0.01) active = true;
+        }
       }
 
       // Smoothly animate peer avatars
@@ -693,6 +775,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           active = true;
         }
         if (entry.isMoving || Math.hypot(dx, dz) > 0.15) {
+          setFashionDollPose(entry.rig, false);
           entry.rig.walkPhase += dt * 10;
           const s = Math.sin(entry.rig.walkPhase) * 0.5;
           entry.rig.leftLeg.rotation.x = s;
@@ -700,7 +783,10 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           entry.rig.leftArm.rotation.x = -s * 0.65;
           entry.rig.rightArm.rotation.x = s * 0.65;
           active = true;
+        } else if (entry.peer.isSitting) {
+          setFashionDollPose(entry.rig, true);
         } else {
+          setFashionDollPose(entry.rig, false);
           entry.rig.leftLeg.rotation.x = THREE.MathUtils.damp(entry.rig.leftLeg.rotation.x, 0, 10, dt);
           entry.rig.rightLeg.rotation.x = THREE.MathUtils.damp(entry.rig.rightLeg.rotation.x, 0, 10, dt);
           entry.rig.leftArm.rotation.x = THREE.MathUtils.damp(entry.rig.leftArm.rotation.x, 0, 10, dt);
@@ -728,6 +814,15 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
 
       if (activeControls.update() && !isSoftwareGl) {
         active = true;
+      }
+
+      // Third-person camera wall/floor collision clamping
+      if (p.cameraView === 'third-person') {
+        const camHw = Math.max(1.5, activeSpec.width / 2 - 0.65);
+        const camHd = Math.max(1.5, activeSpec.depth / 2 - 0.65);
+        perspCam.position.x = THREE.MathUtils.clamp(perspCam.position.x, -camHw, camHw);
+        perspCam.position.z = THREE.MathUtils.clamp(perspCam.position.z, -camHd, camHd);
+        perspCam.position.y = Math.max(0.95, perspCam.position.y);
       }
 
       const now = performance.now();
@@ -765,6 +860,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           z: avatarState.z,
           yaw: avatarState.yaw,
           isMoving: avatarState.isMoving,
+          isSitting: avatarState.isSitting,
         });
       }
 
@@ -869,8 +965,8 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
 
       const p = propsRef.current;
 
-      // 1. Placing furniture in Decorate Mode
-      if (p.placingCatalogId) {
+      // 1. Placing or moving furniture in Build Mode
+      if (p.placingCatalogId || p.movingInstanceId) {
         const floorHits = raycaster.intersectObject(currentShell.floorMesh, false);
         if (floorHits.length > 0) {
           const pt = floorHits[0].point;
@@ -878,18 +974,39 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           const hd = Math.max(0.8, activeSpec.depth / 2 - 1.1);
           const tx = Math.round(THREE.MathUtils.clamp(pt.x, -hw, hw) * 2) / 2;
           const tz = Math.round(THREE.MathUtils.clamp(pt.z, -hd, hd) * 2) / 2;
-          p.onPlaceFurnitureAt(tx, tz);
+          if (p.movingInstanceId && p.onMoveFurnitureAt) {
+            p.onMoveFurnitureAt(p.movingInstanceId, tx, tz);
+          } else {
+            p.onPlaceFurnitureAt(tx, tz);
+          }
         }
         return;
       }
 
-      // 2. Selecting placed furniture while in Decorate Mode
-      if (p.decorateMode && placedFurnitureSet && placedFurnitureSet.interactiveMeshes.length > 0) {
+      // 2. Clicking placed furniture (Build Mode selection OR Contextual Interaction Menu)
+      if (placedFurnitureSet && placedFurnitureSet.interactiveMeshes.length > 0) {
         const furnHits = raycaster.intersectObjects(placedFurnitureSet.interactiveMeshes, false);
         if (furnHits.length > 0) {
           const id = furnHits[0].object.userData.furnitureInstanceId as string;
-          if (id) {
-            p.onSelectPlacedFurniture(id);
+          const item = p.placedFurniture.find((f) => f.instanceId === id);
+          if (id && item) {
+            if (p.decorateMode) {
+              p.onSelectPlacedFurniture(id);
+            } else if (p.onContextualInteract) {
+              const cat = FURNITURE_BY_ID[item.catalogId];
+              p.onContextualInteract({
+                id: `furn_${id}`,
+                kind: 'furniture',
+                title: cat?.name || 'Furniture',
+                subtitle: cat?.category || 'Object',
+                x: item.x,
+                z: item.z,
+                screenX: e.clientX,
+                screenY: e.clientY,
+                furnitureInstanceId: id,
+                furnitureCatalogId: item.catalogId,
+              });
+            }
             return;
           }
         }
@@ -990,6 +1107,8 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       syncPeers,
       syncFurniture,
       syncGhostFurniture,
+      syncPlacementGrid,
+      applySitPose,
       applyCameraMode,
       walkToPortal,
       requestRender,
@@ -1021,6 +1140,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       orthoControls.dispose();
       perspControls.dispose();
       if (currentShell) currentShell.dispose();
+      if (placementGrid) placementGrid.dispose();
       if (placedFurnitureSet) placedFurnitureSet.dispose();
       if (ghostMesh) ghostMesh.dispose();
       localAvatar.dispose();
@@ -1063,8 +1183,21 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
   }, [placedFurniture, roomSpec.id]);
 
   useEffect(() => {
-    sceneCtlRef.current?.syncGhostFurniture(placingCatalogId, placingRotationDeg);
-  }, [placingCatalogId, placingRotationDeg]);
+    const movingCat = movingInstanceId
+      ? placedFurniture.find((f) => f.instanceId === movingInstanceId)
+      : null;
+    const activeCat = placingCatalogId || movingCat?.catalogId || null;
+    const activeRot = movingCat ? movingCat.rotationDeg : placingRotationDeg;
+    sceneCtlRef.current?.syncGhostFurniture(activeCat, activeRot);
+  }, [placingCatalogId, movingInstanceId, placingRotationDeg, placedFurniture]);
+
+  useEffect(() => {
+    sceneCtlRef.current?.syncPlacementGrid(Boolean(decorateMode && showPlacementGrid));
+  }, [decorateMode, showPlacementGrid]);
+
+  useEffect(() => {
+    sceneCtlRef.current?.applySitPose(sitTarget ? { x: sitTarget.x, z: sitTarget.z, yaw: sitTarget.yaw } : null);
+  }, [sitTarget]);
 
   useEffect(() => {
     sceneCtlRef.current?.applyCameraMode(cameraView, isoZoomPreset);
@@ -1125,7 +1258,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#F4F3EE] text-[#181A1F] p-8 text-center">
           <p className="font-display text-lg font-semibold">WebGL Context Paused</p>
           <p className="mt-2 text-sm text-[#5A606B] max-w-md">
-            Your graphics context was temporarily suspended. Reload or switch to the Blueprint Sheet to inspect The Promenade.
+            Your graphics context was temporarily suspended. Reload to continue in The Promenade.
           </p>
         </div>
       )}
