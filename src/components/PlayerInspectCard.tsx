@@ -49,7 +49,7 @@ export const PlayerInspectCard: React.FC<PlayerInspectCardProps> = ({
   const peerUnlocked = peer.unlockedAchievements || [];
 
   return (
-    <div className="fixed top-[72px] right-4 z-30 w-76 bg-[#FFFFFF] border border-[#181A1F]/12 rounded-xl shadow-xl p-4 space-y-3">
+    <div className="fixed top-16 right-3 z-30 w-[min(304px,calc(100vw-24px))] bg-[#FFFFFF] border border-[#181A1F]/12 rounded-xl shadow-xl p-4 space-y-3">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <div

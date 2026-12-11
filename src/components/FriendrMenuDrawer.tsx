@@ -749,7 +749,6 @@ export const FriendrMenuDrawer: React.FC<FriendrMenuDrawerProps> = ({
                 ['V', 'Switch Camera (Isometric / 3rd-Person / Overhead)'],
                 ['E', 'Enter nearby door or elevator car'],
                 ['M', 'Toggle Friendr Menu'],
-                ['H', 'Show / Hide bottom control dock'],
               ].map(([keyLabel, desc]) => (
                 <div key={keyLabel} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
                   <span className="font-mono font-semibold text-[#181A1F]">{keyLabel}</span>

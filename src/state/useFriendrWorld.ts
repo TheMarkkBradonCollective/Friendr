@@ -62,6 +62,7 @@ interface ClientProfileSnapshot {
   activityLogs: ActivityLogEntry[];
   reports: ModerationReport[];
   settings: AppSettingsState;
+  lastLocation?: { roomId: string; x: number; z: number };
 }
 
 function getOrCreateTabId(): string {
@@ -254,6 +255,7 @@ function loadClientProfile(
           ...(parsed.settings?.accessibility || {}),
         },
       },
+      lastLocation: parsed.lastLocation,
     };
   } catch {
     return createInitialClientProfile(sessionId, displayName, handle, isGuest);
@@ -292,10 +294,11 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     { id: string; title: string; subtitle: string; tone: 'pink' | 'blue' | 'yellow' | 'red' }[]
   >([]);
   const [elevatorTransit, setElevatorTransit] = useState<Record<string, ElevatorTransitState>>(() => {
+    const initWorld = loadSharedWorld();
     const out: Record<string, ElevatorTransitState> = {};
     for (const el of ELEVATORS) {
       out[el.id] = {
-        floorId: el.stops[0],
+        floorId: initWorld.elevatorFloorMap[el.id] || el.stops[0],
         targetFloorId: null,
         isMoving: false,
         doorsOpen: true,
@@ -970,6 +973,26 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
 
   const canEnterRoom = useCallback(
     (roomId: string): { allowed: boolean; reason?: string } => {
+      // Enforce real elevator rule: can only board an elevator car when it is on your current floor and doors are open
+      if (roomId.startsWith('ELEV-') && !currentRoomId.startsWith('ELEV-')) {
+        const elevId = roomId.replace('ELEV-', '');
+        const currentSpec = getRoomShell(currentRoomId, sharedWorld.elevatorFloorMap);
+        const liftFloor = sharedWorld.elevatorFloorMap[elevId];
+        const tr = elevatorTransit[elevId];
+        if (tr?.isMoving) {
+          return {
+            allowed: false,
+            reason: `Lift ${elevId} is in transit (currently at ${liftFloor || tr.floorId}). Wait for doors to open.`,
+          };
+        }
+        if (liftFloor && liftFloor !== currentSpec.floorId) {
+          return {
+            allowed: false,
+            reason: `Lift ${elevId} is currently on ${liftFloor}. Tap the door to call it first.`,
+          };
+        }
+      }
+
       const spec = getRoomShell(roomId, sharedWorld.elevatorFloorMap);
       const occupancy = getRoomOccupancy(roomId);
       if (currentRoomId !== roomId && occupancy >= spec.capacity) {
@@ -1002,6 +1025,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     },
     [
       currentRoomId,
+      elevatorTransit,
       getRoomOccupancy,
       profile.friends,
       sessionId,
@@ -1079,6 +1103,28 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     return () => {
       Object.values(timers).forEach((t) => window.clearInterval(t));
     };
+  }, []);
+
+  const savePlayerLocation = useCallback((roomId: string, x: number, z: number) => {
+    setProfile((prev) => {
+      const prevLoc = prev.lastLocation;
+      if (
+        prevLoc &&
+        prevLoc.roomId === roomId &&
+        Math.abs(prevLoc.x - x) < 0.4 &&
+        Math.abs(prevLoc.z - z) < 0.4
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        lastLocation: {
+          roomId,
+          x: Math.round(x * 100) / 100,
+          z: Math.round(z * 100) / 100,
+        },
+      };
+    });
   }, []);
 
   const updateLocalTransform = useCallback(
@@ -1731,6 +1777,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     activityLogs: profile.activityLogs,
     reports: profile.reports,
     settings: profile.settings,
+    lastLocation: profile.lastLocation,
     roomPermissions: sharedWorld.roomPermissions,
     roomFurniture: sharedWorld.roomFurniture,
     elevatorFloorMap: sharedWorld.elevatorFloorMap,
@@ -1754,6 +1801,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     canEnterRoom,
     ensureAssignedLoft,
     dispatchElevator,
+    savePlayerLocation,
     updateLocalTransform,
     updateLocalVoice,
     updateLoadout,

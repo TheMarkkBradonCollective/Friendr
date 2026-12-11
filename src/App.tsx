@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, CheckCircle2, Coins, Menu } from 'lucide-react';
 import {
   AppScreen,
   CameraViewMode,
@@ -9,7 +10,7 @@ import {
   VoiceRangeMode,
   formatOccupancy00,
 } from './data/friendrTypes';
-import { ELEVATORS } from './data/promenadeSpec';
+import { ELEVATORS, FloorId } from './data/promenadeSpec';
 import { RoomPortal, getRoomShell } from './data/roomShells';
 import { useFriendrWorld } from './state/useFriendrWorld';
 import { AuthViews } from './components/AuthViews';
@@ -18,7 +19,6 @@ import { ChatHud } from './components/ChatHud';
 import { ContextualInteractionMenu } from './components/ContextualInteractionMenu';
 import { ControlDock } from './components/ControlDock';
 import { ElevatorPanel } from './components/ElevatorPanel';
-import { FriendrLogo } from './components/FriendrLogo';
 import { FriendrMenuDrawer, MenuTab } from './components/FriendrMenuDrawer';
 import { GameLoadingScreen } from './components/GameLoadingScreen';
 import { IsoRoomViewport } from './components/IsoRoomViewport';
@@ -29,7 +29,6 @@ import { SocialDashboardApp } from './components/SocialDashboardApp';
 import { WardrobeModal } from './components/WardrobeModal';
 
 export default function App() {
-  const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
 
   // Room & Camera State
   const [isoRoomId, setIsoRoomId] = useState<string>('L1');
@@ -57,15 +56,24 @@ export default function App() {
 
   const world = useFriendrWorld(isoRoomId, appScreen === 'game');
 
-  // Restore saved session on first mount if already signed in
+  // Restore saved session & last saved player location on first mount
   const initSessionCheckedRef = useRef(false);
   useEffect(() => {
     if (initSessionCheckedRef.current) return;
     initSessionCheckedRef.current = true;
+    if (world.lastLocation?.roomId) {
+      setIsoRoomId(world.lastLocation.roomId);
+      setPendingEntryRoomId(world.lastLocation.roomId);
+      setIsoSpawn({
+        x: world.lastLocation.x,
+        z: world.lastLocation.z,
+        nonce: Date.now(),
+      });
+    }
     if (world.authSession?.authenticated) {
       setAppScreen('dashboard');
     }
-  }, [world.authSession?.authenticated]);
+  }, [world.authSession?.authenticated, world.lastLocation]);
 
   // Social / Menu / Wardrobe / Chat / Voice / Build UI State
   const [showWardrobe, setShowWardrobe] = useState<boolean>(false);
@@ -76,7 +84,7 @@ export default function App() {
   const [contextualInteraction, setContextualInteraction] =
     useState<ContextualInteraction | null>(null);
 
-  const [chatOpen, setChatOpen] = useState<boolean>(true);
+  const [chatOpen, setChatOpen] = useState<boolean>(false);
   const [chatFocusNonce, setChatFocusNonce] = useState<number>(0);
 
   const [isTalking, setIsTalking] = useState<boolean>(false);
@@ -181,6 +189,7 @@ export default function App() {
       }
       setIsoRoomId(targetRoomId);
       setIsoSpawn({ x: spawnX, z: spawnZ, nonce: Date.now() + Math.random() });
+      world.savePlayerLocation(targetRoomId, spawnX, spawnZ);
       setNearbyIsoPortal(null);
       setWalkTargetPortal(null);
       setPlacingCatalogId(null);
@@ -193,17 +202,57 @@ export default function App() {
     [world],
   );
 
+  const handleCallElevator = useCallback(
+    (elevatorId: string, floorId: FloorId) => {
+      const currentLiftFloor = world.elevatorFloorMap[elevatorId] || 'LL';
+      const tr = world.elevatorTransit[elevatorId];
+      if (tr?.isMoving) {
+        world.pushToast(
+          `Lift ${elevatorId} En Route`,
+          `Currently passing ${currentLiftFloor} on the way to ${tr.targetFloorId || floorId}.`,
+          'blue',
+        );
+        return;
+      }
+      if (currentLiftFloor === floorId) {
+        return;
+      }
+      world.dispatchElevator(elevatorId, floorId);
+      world.pushToast(
+        `Calling Lift ${elevatorId}`,
+        `Dispatched from ${currentLiftFloor} to ${floorId}. Tap again once doors open.`,
+        'pink',
+      );
+    },
+    [world],
+  );
+
   const handleEnterIsoPortal = useCallback(
     (portal: RoomPortal) => {
-      if (portal.isElevator && portal.elevatorId && !isoRoomId.startsWith('ELEV-')) {
+      if (portal.isElevator && portal.elevatorId) {
         const tr = world.elevatorTransit[portal.elevatorId];
-        if (!tr?.isMoving) {
-          world.dispatchElevator(portal.elevatorId, isoRoom.floorId);
+        if (isoRoomId.startsWith('ELEV-')) {
+          if (tr?.isMoving) {
+            world.pushToast(
+              `Lift ${portal.elevatorId} Moving`,
+              'Wait until the elevator arrives and the doors open.',
+              'blue',
+            );
+            return;
+          }
+        } else {
+          const liftFloor = world.elevatorFloorMap[portal.elevatorId] || 'LL';
+          const isHereAndOpen =
+            liftFloor === isoRoom.floorId && !tr?.isMoving && (tr?.doorsOpen ?? true);
+          if (!isHereAndOpen) {
+            handleCallElevator(portal.elevatorId, isoRoom.floorId);
+            return;
+          }
         }
       }
       enterIsoRoom(portal.targetRoomId, portal.spawnX, portal.spawnZ);
     },
-    [enterIsoRoom, isoRoom.floorId, isoRoomId, world],
+    [enterIsoRoom, handleCallElevator, isoRoom.floorId, isoRoomId, world],
   );
 
   const cycleVoiceRange = useCallback(() => {
@@ -230,7 +279,7 @@ export default function App() {
     );
   }, []);
 
-  // Desktop Controls: T (PTT), C (Chat), R (Voice Range / Rotate furniture), Z (Zoom), F (Follow), V (View), M (Menu), E (Enter), H (Dock)
+  // Desktop Controls: T (PTT), C (Chat), R (Voice Range / Rotate furniture), Z (Zoom), F (Follow), V (View), M (Menu), E (Enter)
   useEffect(() => {
     if (appScreen !== 'game') return;
 
@@ -263,8 +312,6 @@ export default function App() {
         cycleCameraView();
       } else if (key === 'm') {
         setMenuOpen((o) => !o);
-      } else if (key === 'h') {
-        setDockCollapsed((c) => !c);
       } else if (key === 'e' && nearbyIsoPortal) {
         handleEnterIsoPortal(nearbyIsoPortal);
       } else if (e.key === 'Escape') {
@@ -334,10 +381,6 @@ export default function App() {
       setAppScreen('loading');
     },
     [isoRoomId],
-  );
-
-  const selectedFurnitureObj = placedInCurrentRoom.find(
-    (f) => f.instanceId === selectedFurnitureId,
   );
 
   const renderSettingsModal = () =>
@@ -475,9 +518,17 @@ export default function App() {
           username={world.loadout.displayName}
           assignedLoftId={world.assignedLoftId}
           onComplete={() => {
-            const target = pendingEntryRoomId || 'L1';
+            const saved = world.lastLocation;
+            const target = pendingEntryRoomId || saved?.roomId || 'L1';
             if (target !== isoRoomId) {
-              enterIsoRoom(target, 0, target.startsWith('L3') || target.startsWith('L4') || target.startsWith('L5') ? 1.5 : -24);
+              const sx = saved && saved.roomId === target ? saved.x : 0;
+              const sz =
+                saved && saved.roomId === target
+                  ? saved.z
+                  : target.startsWith('L3') || target.startsWith('L4') || target.startsWith('L5')
+                    ? 1.5
+                    : -24;
+              enterIsoRoom(target, sx, sz);
             }
             setAppScreen('game');
           }}
@@ -493,135 +544,8 @@ export default function App() {
         world.settings.accessibility.largerText ? 'text-[15px]' : ''
       }`}
     >
-      {/* Three-Zone Top Bar Contract */}
-      <header className="fixed top-0 left-0 right-0 z-20 h-14 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8 bg-[#FFFFFF]/[0.97] border-b border-[#181A1F]/10">
-        {/* Zone 1: Overlapping Pink/Blue Friendr Logo */}
-        <button
-          type="button"
-          onClick={() => {
-            setMenuOpen(false);
-            setShowWardrobe(false);
-          }}
-          className="cursor-pointer shrink-0 focus:outline-none"
-        >
-          <FriendrLogo size="md" />
-        </button>
-
-        {/* Zone 2: 4 Game Navigation Links */}
-        <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#525864]">
-          <button
-            type="button"
-            onClick={() => {
-              setMenuOpen(false);
-              setShowWardrobe(false);
-              setSocialSubView('overview');
-              setAppScreen('dashboard');
-            }}
-            className="py-1 border-b-2 border-transparent hover:text-[#181A1F] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Dashboard
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowWardrobe(true)}
-            className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              showWardrobe
-                ? 'border-[#181A1F] text-[#181A1F]'
-                : 'border-transparent hover:text-[#181A1F]'
-            }`}
-          >
-            Wardrobe
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (!canDecorateCurrentRoom) {
-                openMenuTo('loft');
-              } else {
-                setDecorateMode((d) => !d);
-              }
-            }}
-            className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              decorateMode
-                ? 'border-[#9D7CF4] text-[#6242BA]'
-                : 'border-transparent hover:text-[#181A1F]'
-            }`}
-          >
-            Build
-          </button>
-          <button
-            type="button"
-            onClick={() => openMenuTo('people')}
-            className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              menuOpen && menuTab === 'people'
-                ? 'border-[#181A1F] text-[#181A1F]'
-                : 'border-transparent hover:text-[#181A1F]'
-            }`}
-          >
-            People
-          </button>
-        </nav>
-
-        {/* Zone 3: Player Stats & Primary Loft CTA */}
-        <div className="flex items-center gap-3 sm:gap-4 shrink-0">
-          <div className="hidden lg:flex items-center gap-2 text-xs text-[#525864] font-mono tabular-nums whitespace-nowrap">
-            <span className="text-[#267AA8]">AURA {world.progression.aura}</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-[#6242BA]">{world.progression.yuanzi} YZ</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-[#8A6700]">{world.progression.tongbao} TB</span>
-          </div>
-          <button
-            type="button"
-            onClick={handleGoToMyLoft}
-            className="min-h-[38px] px-3.5 sm:px-4 py-1.5 text-xs font-semibold text-white bg-[#181A1F] hover:bg-[#2B303A] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            My Loft ({world.assignedLoftId || 'L3-R1'})
-          </button>
-        </div>
-      </header>
-
-      {/* Mobile compact nav */}
-      <div className="md:hidden fixed top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 p-1 bg-[#FFFFFF]/[0.97] border border-[#181A1F]/12 rounded-lg shadow-sm">
-        <button
-          type="button"
-          onClick={() => {
-            setSocialSubView('overview');
-            setAppScreen('dashboard');
-          }}
-          className="px-2.5 py-1.5 text-xs font-medium rounded-md text-[#4B525E] whitespace-nowrap"
-        >
-          Dashboard
-        </button>
-        <button
-          type="button"
-          onClick={() => setShowWardrobe(true)}
-          className="px-2.5 py-1.5 text-xs font-medium rounded-md text-[#4B525E] whitespace-nowrap"
-        >
-          Wardrobe
-        </button>
-        <button
-          type="button"
-          onClick={() =>
-            canDecorateCurrentRoom ? setDecorateMode((d) => !d) : openMenuTo('loft')
-          }
-          className={`px-2.5 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
-            decorateMode ? 'bg-[#6242BA] text-white' : 'text-[#4B525E]'
-          }`}
-        >
-          Build
-        </button>
-        <button
-          type="button"
-          onClick={() => openMenuTo('people')}
-          className="px-2.5 py-1.5 text-xs font-medium rounded-md text-[#4B525E] whitespace-nowrap"
-        >
-          People
-        </button>
-      </div>
-
-      {/* Main 3D Playable World Viewport */}
-      <main className="w-full h-full pt-14">
+      {/* Main 3D Playable World Viewport — Full-Bleed */}
+      <main className="w-full h-full">
         <IsoRoomViewport
           roomSpec={isoRoom}
           isLoftClaimed={world.claimedLoftsSet.has(isoRoom.id)}
@@ -644,11 +568,17 @@ export default function App() {
           spawnRequest={isoSpawn}
           walkTargetPortal={walkTargetPortal}
           mobileMoveVec={mobileMoveVec}
+          elevatorFloorMap={world.elevatorFloorMap}
+          elevatorTransit={world.elevatorTransit}
+          onCallElevator={handleCallElevator}
           onEnterPortal={handleEnterIsoPortal}
           onNearbyPortalChange={setNearbyIsoPortal}
-          onAvatarCoordsChange={(c) =>
-            world.updateLocalTransform(c.x, c.z, c.yaw, c.isMoving, Boolean(c.isSitting))
-          }
+          onAvatarCoordsChange={(c) => {
+            world.updateLocalTransform(c.x, c.z, c.yaw, c.isMoving, Boolean(c.isSitting));
+            if (!c.isMoving) {
+              world.savePlayerLocation(isoRoomId, c.x, c.z);
+            }
+          }}
           onSelectPeer={(peer) => setInspectedPeer(peer)}
           onContextualInteract={(interaction) => {
             if (interaction.kind === 'furniture' && interaction.furnitureInstanceId) {
@@ -676,22 +606,99 @@ export default function App() {
         />
       </main>
 
-      {/* Clean In-Game Room Location & 00/00 Occupancy Header (click for Room Info) */}
-      <button
-        type="button"
-        onClick={() => setShowRoomInfo(true)}
-        className="fixed top-[68px] left-5 z-10 text-left hidden sm:block hover:opacity-80 cursor-pointer"
-      >
-        <p className="font-display text-sm font-semibold text-[#181A1F]">
-          {isoRoom.title}
-        </p>
-        <p className="text-[11px] font-mono text-[#68707D]">
-          {formatOccupancy00(currentRoomOccupancy, isoRoom.capacity)}
-          {world.roomPermissions[isoRoom.id]?.ownerName
-            ? ` · ${world.roomPermissions[isoRoom.id].ownerName} (${world.roomPermissions[isoRoom.id].accessMode})`
-            : ` · ${isoRoom.subtitle}`}
-        </p>
-      </button>
+      {/* VIEW 13 Top-Left Minimal HUD: Player Identity + Room Occupancy (00/00) */}
+      <div className="fixed top-3 left-3 z-20 flex items-center gap-1 p-1 bg-[#FFFFFF]/[0.96] border border-[#181A1F]/12 rounded-xl shadow-sm max-w-[calc(100vw-196px)] sm:max-w-[440px]">
+        <button
+          type="button"
+          onClick={() => openMenuTo('profile')}
+          title="Player Profile"
+          className="min-h-[34px] flex items-center gap-2 px-2 rounded-lg hover:bg-[#F4F4EF] transition-colors min-w-0 cursor-pointer"
+        >
+          <span
+            className="w-6 h-6 rounded-full border border-[#181A1F]/15 flex items-center justify-center font-display text-[10px] font-bold text-[#181A1F] shrink-0"
+            style={{ backgroundColor: world.loadout.accentColor || '#F28FB1' }}
+          >
+            {world.loadout.displayName.slice(0, 2).toUpperCase()}
+          </span>
+          <span className="text-xs font-semibold text-[#181A1F] truncate max-w-[84px] sm:max-w-[120px]">
+            {world.loadout.displayName}
+          </span>
+          {world.progression.verified && (
+            <CheckCircle2 className="w-3.5 h-3.5 text-[#2BA866] shrink-0" />
+          )}
+        </button>
+
+        <span className="w-px h-5 bg-[#181A1F]/10 shrink-0" aria-hidden="true" />
+
+        <button
+          type="button"
+          onClick={() => setShowRoomInfo(true)}
+          title="Room Info & Occupancy"
+          className="min-h-[34px] flex items-center gap-1.5 px-2 rounded-lg hover:bg-[#F4F4EF] transition-colors min-w-0 cursor-pointer"
+        >
+          <span className="hidden sm:inline text-xs font-medium text-[#525864] truncate max-w-[150px]">
+            {isoRoom.title}
+          </span>
+          <span className="text-xs font-mono font-semibold text-[#6242BA] tabular-nums whitespace-nowrap shrink-0">
+            {formatOccupancy00(currentRoomOccupancy, isoRoom.capacity)}
+          </span>
+        </button>
+      </div>
+
+      {/* VIEW 13 Top-Right Minimal HUD: Currency + Notifications + Menu (M) */}
+      <div className="fixed top-3 right-3 z-20 flex items-center gap-1 p-1 bg-[#FFFFFF]/[0.96] border border-[#181A1F]/12 rounded-xl shadow-sm">
+        <button
+          type="button"
+          onClick={() => {
+            setSocialSubView('wallet');
+            setAppScreen('dashboard');
+          }}
+          title="Currency Wallet"
+          className="min-h-[34px] flex items-center gap-2 px-2 rounded-lg hover:bg-[#F4F4EF] text-xs font-mono tabular-nums whitespace-nowrap cursor-pointer"
+        >
+          <span className="font-semibold text-[#6242BA]">
+            {world.progression.yuanzi.toLocaleString()} YZ
+          </span>
+          <span className="hidden sm:inline text-[#181A1F]/20" aria-hidden="true">
+            ·
+          </span>
+          <span className="hidden sm:inline-flex items-center gap-1 font-semibold text-[#8A6700]">
+            <Coins className="w-3.5 h-3.5 text-[#EAB308]" />
+            {world.progression.tongbao.toLocaleString()}
+          </span>
+        </button>
+
+        <span className="w-px h-5 bg-[#181A1F]/10 shrink-0" aria-hidden="true" />
+
+        <button
+          type="button"
+          onClick={() => {
+            setSocialSubView('notifications');
+            setAppScreen('dashboard');
+          }}
+          aria-label="Notifications"
+          title="Notifications"
+          className="relative min-h-[34px] px-2 rounded-lg text-[#525864] hover:bg-[#F4F4EF] hover:text-[#181A1F] flex items-center justify-center cursor-pointer"
+        >
+          <Bell className="w-4 h-4" />
+          {world.unreadNotificationCount > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#F28FB1] text-[#181A1F] text-[10px] font-bold flex items-center justify-center">
+              {world.unreadNotificationCount > 9 ? '9+' : world.unreadNotificationCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMenuOpen((o) => !o)}
+          title="Menu (M)"
+          className="min-h-[34px] px-2.5 sm:px-3 text-xs font-semibold text-white bg-[#181A1F] hover:bg-[#2B303A] rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Menu className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Menu</span>
+          <span className="hidden md:inline font-mono text-[10px] text-white/70">M</span>
+        </button>
+      </div>
 
       {/* VIEW 19: Dedicated Build Mode Bar */}
       {decorateMode && (
@@ -827,32 +834,9 @@ export default function App() {
         );
       })()}
 
-      {/* Quick selected furniture indicator when Build Mode is closed */}
-      {!decorateMode && selectedFurnitureObj && !contextualInteraction && (
-        <div className="fixed top-[70px] left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 bg-[#FFFFFF] border border-[#9D7CF4]/50 rounded-xl shadow-md text-xs flex items-center gap-2">
-          <span className="font-medium text-[#181A1F]">Selected piece</span>
-          {canDecorateCurrentRoom && (
-            <button
-              type="button"
-              onClick={() => setDecorateMode(true)}
-              className="px-2 py-1 bg-[#6242BA] text-white rounded-md cursor-pointer"
-            >
-              Open Build Mode
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setSelectedFurnitureId(null)}
-            className="text-[#68707D] hover:text-[#181A1F] cursor-pointer"
-          >
-            Done
-          </button>
-        </div>
-      )}
-
       {/* Achievement & Room Access Toasts */}
       {world.toastQueue.length > 0 && (
-        <div className="fixed top-[68px] right-4 z-30 flex flex-col gap-1.5 pointer-events-none">
+        <div className="fixed top-16 right-3 z-30 flex flex-col gap-1.5 pointer-events-none">
           {world.toastQueue.map((t) => (
             <div
               key={t.id}
@@ -873,7 +857,7 @@ export default function App() {
         </div>
       )}
 
-      {/* VIEW 22 & 23: Public/Nearby Chat & Proximity Voice HUD */}
+      {/* VIEW 22 & 23: Minimal Chat & Proximity Voice HUD (Bottom-Left) */}
       <ChatHud
         roomTitle={isoRoom.title}
         messages={world.currentRoomMessages}
@@ -896,44 +880,28 @@ export default function App() {
           });
         }}
         onCycleVoiceRange={cycleVoiceRange}
-        onOpenVoiceSettings={() => setShowSettingsModal(true)}
         onOpenPrivateMessaging={() => {
           setSocialSubView('messaging');
           setAppScreen('dashboard');
         }}
       />
 
-      {/* Bottom Control Dock (VIEWS 13–18) */}
+      {/* VIEW 13–15: Minimal Camera Controls (Z/F/V) & Contextual Prompt (E) */}
       <ControlDock
-        collapsed={dockCollapsed}
-        onToggleCollapse={() => setDockCollapsed((c) => !c)}
-        isoRoom={isoRoom}
-        currentRoomOccupancy={currentRoomOccupancy}
         cameraView={cameraView}
         isoZoomPreset={isoZoomPreset}
         followCamera={followCamera}
-        decorateMode={decorateMode}
         nearbyIsoPortal={nearbyIsoPortal}
-        elevatorTargets={world.elevatorFloorMap}
+        currentFloorId={isoRoom.floorId}
+        elevatorFloorMap={world.elevatorFloorMap}
         elevatorTransit={world.elevatorTransit}
+        isElevatorRoom={Boolean(currentElevatorSpec)}
+        isSitting={Boolean(sitTarget)}
         onCycleCameraView={cycleCameraView}
         onCycleIsoZoomPreset={cycleIsoZoomPreset}
         onToggleFollowCamera={() => setFollowCamera((f) => !f)}
-        onToggleDecorateMode={() => {
-          if (!canDecorateCurrentRoom) {
-            openMenuTo('loft');
-            return;
-          }
-          setDecorateMode((d) => !d);
-        }}
-        onOpenRoomInfo={() => setShowRoomInfo(true)}
-        onOpenMenu={() => setMenuOpen((o) => !o)}
-        onWalkToIsoPortal={(portal) =>
-          setWalkTargetPortal({ portal, nonce: Date.now() + Math.random() })
-        }
         onEnterIsoPortalNow={handleEnterIsoPortal}
-        onDispatchIsoElevator={(elId, stop) => world.dispatchElevator(elId, stop)}
-        onMobileMove={setMobileMoveVec}
+        onStandUp={() => setSitTarget(null)}
       />
 
       {/* VIEW 24: Peer Inspect Card */}

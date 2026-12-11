@@ -70,7 +70,7 @@ export const BuildModeBar: React.FC<BuildModeBarProps> = ({
   const selectedItem = placedItems.find((p) => p.instanceId === selectedInstanceId) || null;
 
   return (
-    <div className="fixed top-16 left-4 right-4 sm:left-auto sm:right-4 sm:w-[370px] z-20 bg-[#FFFFFF]/[0.98] border border-[#9D7CF4]/50 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[calc(100vh-180px)]">
+    <div className="fixed top-16 left-3 right-3 sm:left-auto sm:right-3 sm:w-[360px] z-20 bg-[#FFFFFF]/[0.98] border border-[#9D7CF4]/50 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[calc(100vh-140px)]">
       {/* Header */}
       <div className="px-4 py-3 border-b border-[#181A1F]/10 flex items-center justify-between gap-2">
         <div className="min-w-0">
