@@ -1,0 +1,6 @@
+{
+  "name": "The Promenade — Friendr Blueprints",
+  "description": "Interactive 3D architectural model, walkable explorer, and 2D blueprint viewer for Friendr's 11-story Promenade building.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
