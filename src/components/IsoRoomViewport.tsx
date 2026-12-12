@@ -12,6 +12,7 @@ import {
   IsoZoomPreset,
   PeerAvatarState,
   PlacedFurnitureItem,
+  SurvivalMeters,
   VoiceRangeMode,
 } from '../data/friendrTypes';
 import { FURNITURE_BY_ID } from '../data/furnitureCatalog';
@@ -75,6 +76,8 @@ interface IsoRoomViewportProps {
   onPlaceFurnitureAt: (x: number, z: number) => void;
   onMoveFurnitureAt?: (instanceId: string, x: number, z: number) => void;
   onSelectPlacedFurniture: (instanceId: string) => void;
+  survivalMeters?: SurvivalMeters;
+  onOpenDepartureMenu?: () => void;
 }
 
 interface PeerLabelOverlay {
@@ -153,6 +156,8 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
   onPlaceFurnitureAt,
   onMoveFurnitureAt,
   onSelectPlacedFurniture,
+  survivalMeters,
+  onOpenDepartureMenu,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
@@ -204,6 +209,8 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     onPlaceFurnitureAt,
     onMoveFurnitureAt,
     onSelectPlacedFurniture,
+    survivalMeters,
+    onOpenDepartureMenu,
   });
   propsRef.current = {
     roomSpec,
@@ -245,10 +252,12 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     onPlaceFurnitureAt,
     onMoveFurnitureAt,
     onSelectPlacedFurniture,
+    survivalMeters,
+    onOpenDepartureMenu,
   };
 
   const sceneCtlRef = useRef<{
-    rebuildRoom: (spec: RoomShellSpec, claimed: boolean, sx: number, sz: number) => void;
+    rebuildRoom: (spec: RoomShellSpec, claimed: boolean, sx: number, sz: number, preserveAvatarPos?: boolean) => void;
     updateActiveSpecPortals: (spec: RoomShellSpec) => void;
     rebuildLocalAvatar: (l: AvatarLoadout) => void;
     syncPeers: (peers: PeerAvatarState[], muted: string[]) => void;
@@ -370,6 +379,10 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     perspControls.maxPolarAngle = Math.PI * 0.68;
     perspControls.enablePan = true;
     perspControls.screenSpacePanning = false;
+    perspControls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_ROTATE,
+    };
     perspControls.enabled = false;
 
     let activeCam: THREE.Camera = orthoCam;
@@ -881,6 +894,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       claimed: boolean,
       sx: number,
       sz: number,
+      preserveAvatarPos = false,
     ) {
       if (currentShell) {
         scene.remove(currentShell.group);
@@ -966,6 +980,73 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         coveFillB.distance = 24;
         coveFillB.position.set(-spec.width * 0.24, 4.1, 0);
         renderer.toneMappingExposure = 1.05;
+      } else if (spec.kind === 'player-building') {
+        const mood = spec.customLightingMood || 'daylight';
+        if (mood === 'club') {
+          const bg = 0x161424;
+          scene.background = new THREE.Color(bg);
+          scene.fog = new THREE.FogExp2(bg, 0.0014);
+          hemiLight.intensity = 0.45;
+          keyLight.intensity = 0.85;
+          rimLight.intensity = 0.72;
+          coveFillA.color.setHex(0xf28fb1);
+          coveFillA.intensity = isSoftwareGl ? 0.8 : 1.5;
+          coveFillA.distance = Math.max(32, maxDim * 1.1);
+          coveFillA.position.set(-spec.width * 0.25, 4.5, -spec.depth * 0.22);
+          coveFillB.color.setHex(0x9d7cf4);
+          coveFillB.intensity = isSoftwareGl ? 0.75 : 1.4;
+          coveFillB.distance = Math.max(32, maxDim * 1.1);
+          coveFillB.position.set(spec.width * 0.25, 4.5, spec.depth * 0.22);
+          renderer.toneMappingExposure = 1.02;
+        } else if (mood === 'evening') {
+          const bg = 0xe8e5ef;
+          scene.background = new THREE.Color(bg);
+          scene.fog = new THREE.FogExp2(bg, 0.0011);
+          hemiLight.intensity = 0.62;
+          keyLight.intensity = 1.05;
+          rimLight.intensity = 0.56;
+          coveFillA.color.setHex(0xffd9b3);
+          coveFillA.intensity = isSoftwareGl ? 0.55 : 1.1;
+          coveFillA.distance = Math.max(32, maxDim);
+          coveFillA.position.set(0, 4.8, -spec.depth * 0.2);
+          coveFillB.color.setHex(0xd8d0ff);
+          coveFillB.intensity = isSoftwareGl ? 0.4 : 0.75;
+          coveFillB.distance = Math.max(28, maxDim * 0.9);
+          coveFillB.position.set(-spec.width * 0.22, 4.5, 0.5);
+          renderer.toneMappingExposure = 1.02;
+        } else if (mood === 'warm') {
+          const bg = 0xf7f1e7;
+          scene.background = new THREE.Color(bg);
+          scene.fog = new THREE.FogExp2(bg, 0.00095);
+          hemiLight.intensity = 0.82;
+          keyLight.intensity = 1.42;
+          rimLight.intensity = 0.48;
+          coveFillA.color.setHex(0xffe6c2);
+          coveFillA.intensity = isSoftwareGl ? 0.55 : 1.05;
+          coveFillA.distance = Math.max(32, maxDim);
+          coveFillA.position.set(0, 5.2, -spec.depth * 0.2);
+          coveFillB.color.setHex(0xfff1dc);
+          coveFillB.intensity = isSoftwareGl ? 0.4 : 0.72;
+          coveFillB.distance = Math.max(28, maxDim * 0.9);
+          coveFillB.position.set(-spec.width * 0.22, 4.8, 0.4);
+          renderer.toneMappingExposure = 1.05;
+        } else {
+          const bg = 0xf5f4f0;
+          scene.background = new THREE.Color(bg);
+          scene.fog = new THREE.FogExp2(bg, 0.0009);
+          hemiLight.intensity = 0.84;
+          keyLight.intensity = 1.48;
+          rimLight.intensity = 0.52;
+          coveFillA.color.setHex(0xfff6ea);
+          coveFillA.intensity = isSoftwareGl ? 0.5 : 0.95;
+          coveFillA.distance = Math.max(36, maxDim);
+          coveFillA.position.set(0, 5.4, -spec.depth * 0.22);
+          coveFillB.color.setHex(0xf4f8ff);
+          coveFillB.intensity = isSoftwareGl ? 0.35 : 0.65;
+          coveFillB.distance = Math.max(32, maxDim * 0.9);
+          coveFillB.position.set(-spec.width * 0.24, 5.0, 0);
+          renderer.toneMappingExposure = 1.05;
+        }
       } else {
         // Grand Concourses, Wings & Back Halls
         const bg = 0xf4f2ed;
@@ -994,8 +1075,17 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
 
       const hw = Math.max(0.6, spec.width / 2 - 0.85);
       const hd = Math.max(0.6, spec.depth / 2 - 0.85);
-      const clampedSx = THREE.MathUtils.clamp(sx, -hw, hw);
-      const clampedSz = THREE.MathUtils.clamp(sz, -hd, hd);
+      const clampedSx = THREE.MathUtils.clamp(preserveAvatarPos ? avatarState.x : sx, -hw, hw);
+      const clampedSz = THREE.MathUtils.clamp(preserveAvatarPos ? avatarState.z : sz, -hd, hd);
+
+      if (preserveAvatarPos) {
+        avatarState.x = clampedSx;
+        avatarState.z = clampedSz;
+        localAvatar.group.position.set(avatarState.x, 0, avatarState.z);
+        updateDynamicWallCutaway(0, true);
+        requestRender();
+        return;
+      }
 
       // Clear any departing peer animations from the previous room
       for (const [id, entry] of peerRigs.entries()) {
@@ -1279,7 +1369,13 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
 
       let vx = 0;
       let vz = 0;
-      const speed = activeSpec.width <= 20 ? 8.5 : 17;
+      const meters = p.survivalMeters;
+      const minNeed = meters ? Math.min(meters.hunger, meters.thirst) : 100;
+      const intox = meters ? meters.intox : 0;
+      const needSpeedMult = minNeed <= 0 ? 0.5 : minNeed < 25 ? 0.75 : 1;
+      const wantsSprint = Boolean(keys['ShiftLeft'] || keys['ShiftRight']);
+      const sprintMult = wantsSprint && intox < 100 ? 1.32 : 1;
+      const speed = (activeSpec.width <= 20 ? 8.5 : 17) * needSpeedMult * sprintMult;
 
       if (Math.abs(keyF) > 0.01 || Math.abs(keyR) > 0.01) {
         avatarState.destX = null;
@@ -1294,11 +1390,19 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         const nf = keyF / len;
         const nr = keyR / len;
         const moveSpeed =
-          p.cameraView === 'third-person'
-            ? (activeSpec.width <= 20 ? 7.2 : 12.5) * mag
-            : speed * mag;
+          (p.cameraView === 'third-person'
+            ? (activeSpec.width <= 20 ? 7.2 : 12.5) * mag * needSpeedMult * sprintMult
+            : speed * mag);
         vx = (_forward.x * nf + _right.x * nr) * moveSpeed;
         vz = (_forward.z * nf + _right.z * nr) * moveSpeed;
+        // Intoxication movement sway (>0)
+        if (intox > 0) {
+          const swayTime = performance.now() * 0.0042;
+          const swayAmp = (intox / 100) * 0.32;
+          const swayVal = Math.sin(swayTime) * swayAmp;
+          vx += _right.x * swayVal * moveSpeed;
+          vz += _right.z * swayVal * moveSpeed;
+        }
       } else if (avatarState.transitingPortal) {
         const portal = avatarState.transitingPortal;
         const thru = getPortalThroughPoint(portal);
@@ -1548,6 +1652,13 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         perspCam.position.x = THREE.MathUtils.clamp(perspCam.position.x, -camHw, camHw);
         perspCam.position.z = THREE.MathUtils.clamp(perspCam.position.z, -camHd, camHd);
         perspCam.position.y = Math.max(0.35, perspCam.position.y);
+      }
+
+      // Max intoxication (100) camera sway
+      if (intox >= 100) {
+        const tSway = performance.now() * 0.0016;
+        activeCam.rotation.z += Math.sin(tSway) * 0.048;
+        active = true;
       }
 
       // Dynamically fade only walls obstructing the current viewing angle
@@ -1915,7 +2026,9 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         }
 
         // Double tap: interact!
-        if (portal.isElevator && portal.elevatorId) {
+        if (portal.isDepartureGateway) {
+          p.onOpenDepartureMenu?.();
+        } else if (portal.isElevator && portal.elevatorId) {
           if (isElevatorOpenHere(portal.elevatorId)) {
             // Elevator is on this floor & doors are open -> walk in / exit
             walkToPortal(portal);
@@ -2062,14 +2175,32 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
     };
   }, []);
 
+  const prevRoomIdRef = useRef<string>(roomSpec.id);
+  const roomStructureKey = `${roomSpec.width}|${roomSpec.depth}|${roomSpec.customFloorColor || ''}|${roomSpec.customWallColor || ''}|${roomSpec.customLightingMood || ''}|${(roomSpec.customWalls || []).map((w) => `${w.id}:${w.x}:${w.z}:${w.length}:${w.rotationDeg}:${w.color}`).join(',')}|${roomSpec.portals.map((p) => p.id).join(',')}`;
+
   useEffect(() => {
+    const isSameRoom = prevRoomIdRef.current === roomSpec.id;
+    prevRoomIdRef.current = roomSpec.id;
     sceneCtlRef.current?.rebuildRoom(
       roomSpec,
       isLoftClaimed,
       spawnRequest.x,
       spawnRequest.z,
+      false,
     );
+    void isSameRoom;
   }, [roomSpec.id, isLoftClaimed, spawnRequest.nonce]);
+
+  useEffect(() => {
+    if (roomSpec.kind !== 'player-building') return;
+    sceneCtlRef.current?.rebuildRoom(
+      roomSpec,
+      isLoftClaimed,
+      spawnRequest.x,
+      spawnRequest.z,
+      true,
+    );
+  }, [roomStructureKey]);
 
   useEffect(() => {
     sceneCtlRef.current?.updateActiveSpecPortals(roomSpec);
@@ -2077,7 +2208,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
 
   useEffect(() => {
     sceneCtlRef.current?.requestRender();
-  }, [elevatorFloorMap, elevatorTransit, doorTransitEvents]);
+  }, [elevatorFloorMap, elevatorTransit, doorTransitEvents, survivalMeters?.intox]);
 
   const loadoutHash = hashLoadout(loadout);
   useEffect(() => {

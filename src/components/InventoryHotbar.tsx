@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import {
   Armchair,
   BedDouble,
+  Beer,
   Building2,
   Coffee,
   Gift,
@@ -14,6 +15,7 @@ import {
   Sparkles,
   Table2,
   Trees,
+  Wine,
 } from 'lucide-react';
 import {
   FURNITURE_BY_ID,
@@ -65,6 +67,12 @@ const ItemSlotIcon: React.FC<{
   }
   if (item.id === 'club-sandwich') {
     return <Sandwich className={`${className} text-[#B47228]`} />;
+  }
+  if (item.id === 'craft-beer') {
+    return <Beer className={`${className} text-[#C7851E]`} />;
+  }
+  if (item.id === 'promenade-spirit') {
+    return <Wine className={`${className} text-[#B63D69]`} />;
   }
   switch (item.category) {
     case 'Seating':
@@ -229,37 +237,41 @@ export const InventoryHotbar: React.FC<InventoryHotbarProps> = ({
         {slots.map((slot, idx) => {
           const isPlacing = Boolean(slot && placingCatalogId === slot.catalogId);
           const isPopupOpen = openPopupSlotIndex === idx && Boolean(slot);
-          const isSelected = selectedSlotIndex === idx || isPlacing || isPopupOpen;
+          const isSelected = Boolean(slot) && (selectedSlotIndex === idx || isPlacing || isPopupOpen);
 
           return (
             <button
               key={idx}
               type="button"
-              onClick={() => onTapSlot(idx, slot ? slot.catalogId : null)}
+              onClick={() => {
+                // PDF Section 21 #9: A tap on an empty slot does nothing.
+                if (!slot) return;
+                onTapSlot(idx, slot.catalogId);
+              }}
               title={
                 slot
                   ? `${slot.item.name}${slot.count > 1 ? ` (x${slot.count})` : ''}${
                       canDecorate ? ' — Tap for Use / Give' : ' — Tap for Use / Give'
                     } (${idx + 1})`
-                  : `Empty Slot ${idx + 1}`
+                  : undefined
               }
               aria-label={
                 slot ? `Slot ${idx + 1}: ${slot.item.name}` : `Empty Slot ${idx + 1}`
               }
               aria-pressed={isSelected}
               aria-expanded={isPopupOpen}
-              className={`relative h-12 rounded-lg border transition-colors flex flex-col items-center justify-center gap-0.5 px-1 cursor-pointer select-none ${
+              className={`relative h-12 rounded-lg border transition-colors flex flex-col items-center justify-center gap-0.5 px-1 select-none ${
                 isPlacing || isPopupOpen
-                  ? 'bg-[#F6F3FE] border-[#9D7CF4] ring-1 ring-[#9D7CF4]/50 text-[#181A1F]'
+                  ? 'bg-[#F6F3FE] border-[#9D7CF4] ring-1 ring-[#9D7CF4]/50 text-[#181A1F] cursor-pointer'
                   : isSelected
-                    ? 'bg-[#F4F4EF] border-[#181A1F]/45 text-[#181A1F]'
+                    ? 'bg-[#F4F4EF] border-[#181A1F]/45 text-[#181A1F] cursor-pointer'
                     : slot
-                      ? 'bg-[#FAFAF7] border-[#181A1F]/10 text-[#181A1F] hover:bg-[#F3F2EC] hover:border-[#181A1F]/22'
-                      : 'bg-[#FAFAF7]/70 border-[#181A1F]/8 text-[#68707D]/55 hover:border-[#181A1F]/18'
+                      ? 'bg-[#FAFAF7] border-[#181A1F]/10 text-[#181A1F] hover:bg-[#F3F2EC] hover:border-[#181A1F]/22 cursor-pointer'
+                      : 'bg-[#FAFAF7]/70 border-[#181A1F]/8 cursor-default'
               }`}
             >
               {/* Slot Number Index (1-6) */}
-              <span className="absolute top-0.5 left-1 font-mono text-[9px] leading-none text-[#68707D]/70">
+              <span className="absolute top-0.5 left-1 font-mono text-[9px] leading-none text-[#68707D]/55">
                 {idx + 1}
               </span>
 
@@ -282,7 +294,11 @@ export const InventoryHotbar: React.FC<InventoryHotbarProps> = ({
                   <span className="block w-full text-[9px] font-medium leading-tight text-[#525864] truncate text-center">
                     {slot.item.id === 'glass-of-water'
                       ? 'Water'
-                      : slot.item.name.split(' ').slice(0, 2).join(' ')}
+                      : slot.item.id === 'craft-beer'
+                        ? 'Beer'
+                        : slot.item.id === 'promenade-spirit'
+                          ? 'Spirit'
+                          : slot.item.name.split(' ').slice(0, 2).join(' ')}
                   </span>
 
                   {slot.count > 1 && (
@@ -291,9 +307,7 @@ export const InventoryHotbar: React.FC<InventoryHotbarProps> = ({
                     </span>
                   )}
                 </>
-              ) : (
-                <span className="w-3 h-0.5 rounded-full bg-[#181A1F]/10" aria-hidden="true" />
-              )}
+              ) : null}
             </button>
           );
         })}

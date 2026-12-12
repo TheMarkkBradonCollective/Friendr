@@ -197,6 +197,7 @@ export interface PlacedFurnitureItem {
   z: number;
   rotationDeg: number; // 0, 90, 180, 270
   customColor?: string;
+  scale?: number; // 0.75..1.4
 }
 
 export interface RoomPermissionState {
@@ -559,3 +560,522 @@ export function formatOccupancy00(current: number, capacity: number): string {
   const capStr = String(Math.max(0, capacity)).padStart(2, '0');
   return `${curStr}/${capStr}`;
 }
+
+// ==================== SECTION 21: SURVIVAL METERS & GIFT OFFERS ====================
+
+export interface SurvivalMeters {
+  hunger: number; // 0..100, starts at 100, -1 every 1.8 min (108s)
+  thirst: number; // 0..100, starts at 100, -1 every 54s
+  intox: number; // 0..100, starts at 0, -1 every 3 min (180s)
+  lastTickAt: number;
+}
+
+export const DEFAULT_SURVIVAL_METERS = (): SurvivalMeters => ({
+  hunger: 100,
+  thirst: 100,
+  intox: 0,
+  lastTickAt: Date.now(),
+});
+
+export interface PendingGiftOffer {
+  id: string;
+  fromId: string;
+  fromName: string;
+  toId: string;
+  toName: string;
+  catalogId: string;
+  itemName: string;
+  timestamp: number;
+}
+
+// ==================== SECTIONS 36 & 37: PLAYER-OWNED BUILDINGS & STANDARDIZED SIZE PRESETS ====================
+
+export type BuildingCategory =
+  | 'Coffee shop'
+  | 'Restaurant'
+  | 'Retail store'
+  | 'Boutique'
+  | 'Bar or lounge'
+  | 'Nightclub'
+  | 'Entertainment venue'
+  | 'Gaming venue'
+  | 'Event space'
+  | 'Beauty and lifestyle'
+  | 'Private residence'
+  | 'Custom building';
+
+export const BUILDING_CATEGORIES: BuildingCategory[] = [
+  'Coffee shop',
+  'Restaurant',
+  'Retail store',
+  'Boutique',
+  'Bar or lounge',
+  'Nightclub',
+  'Entertainment venue',
+  'Gaming venue',
+  'Event space',
+  'Beauty and lifestyle',
+  'Private residence',
+  'Custom building',
+];
+
+export type BuildingStatus = 'BUILDING' | 'SAVED' | 'LIVE' | 'OFFLINE';
+export type BuildingVisibility = 'PUBLIC' | 'PRIVATE';
+
+export type MainBuildingPresetId = 'small' | 'medium' | 'large' | 'extra-large';
+export type ConnectedRoomPresetId = 'compact' | 'small' | 'medium' | 'large' | 'extra-large';
+export type RoomShapeConfig = 'square' | 'rectangular' | 'wide' | 'deep' | 'custom';
+export type BuildingFirstConfig =
+  | 'single-open'
+  | 'connected-spaces'
+  | 'open-concept'
+  | 'multi-floor'
+  | 'custom';
+
+export interface MainBuildingPresetSpec {
+  id: MainBuildingPresetId;
+  label: string;
+  width: number;
+  depth: number;
+  areaSqm: number;
+  bestFor: string;
+  defaultBuildingCapacity: number;
+  maxTotalSqm: number;
+  maxConnectedSpaces: number;
+  maxWallsAndColumns: number;
+  maxFurnitureBudget: number;
+}
+
+export const MAIN_BUILDING_PRESETS: MainBuildingPresetSpec[] = [
+  {
+    id: 'small',
+    label: 'Small',
+    width: 12,
+    depth: 12,
+    areaSqm: 144,
+    bestFor: 'Small shops, coffee shops, private spaces',
+    defaultBuildingCapacity: 24,
+    maxTotalSqm: 360,
+    maxConnectedSpaces: 4,
+    maxWallsAndColumns: 18,
+    maxFurnitureBudget: 45,
+  },
+  {
+    id: 'medium',
+    label: 'Medium',
+    width: 20,
+    depth: 20,
+    areaSqm: 400,
+    bestFor: 'Restaurants, boutiques, lounges',
+    defaultBuildingCapacity: 48,
+    maxTotalSqm: 800,
+    maxConnectedSpaces: 6,
+    maxWallsAndColumns: 32,
+    maxFurnitureBudget: 85,
+  },
+  {
+    id: 'large',
+    label: 'Large',
+    width: 30,
+    depth: 30,
+    areaSqm: 900,
+    bestFor: 'Nightclubs, entertainment venues',
+    defaultBuildingCapacity: 80,
+    maxTotalSqm: 1500,
+    maxConnectedSpaces: 8,
+    maxWallsAndColumns: 48,
+    maxFurnitureBudget: 140,
+  },
+  {
+    id: 'extra-large',
+    label: 'Extra large',
+    width: 40,
+    depth: 40,
+    areaSqm: 1600,
+    bestFor: 'Large establishments, event venues',
+    defaultBuildingCapacity: 120,
+    maxTotalSqm: 2500,
+    maxConnectedSpaces: 10,
+    maxWallsAndColumns: 64,
+    maxFurnitureBudget: 200,
+  },
+];
+
+export interface ConnectedRoomPresetSpec {
+  id: ConnectedRoomPresetId;
+  label: string;
+  width: number;
+  depth: number;
+  areaSqm: number;
+  bestFor: string;
+  defaultCapacity: number;
+}
+
+export const CONNECTED_ROOM_PRESETS: ConnectedRoomPresetSpec[] = [
+  {
+    id: 'compact',
+    label: 'Compact',
+    width: 4,
+    depth: 4,
+    areaSqm: 16,
+    bestFor: 'Offices, storage, small private spaces',
+    defaultCapacity: 6,
+  },
+  {
+    id: 'small',
+    label: 'Small',
+    width: 6,
+    depth: 6,
+    areaSqm: 36,
+    bestFor: 'Private rooms, small lounges',
+    defaultCapacity: 10,
+  },
+  {
+    id: 'medium',
+    label: 'Medium',
+    width: 8,
+    depth: 8,
+    areaSqm: 64,
+    bestFor: 'Dining rooms, meeting spaces',
+    defaultCapacity: 16,
+  },
+  {
+    id: 'large',
+    label: 'Large',
+    width: 12,
+    depth: 12,
+    areaSqm: 144,
+    bestFor: 'Dance floors, larger lounges',
+    defaultCapacity: 28,
+  },
+  {
+    id: 'extra-large',
+    label: 'Extra large',
+    width: 16,
+    depth: 16,
+    areaSqm: 256,
+    bestFor: 'Event rooms, large entertainment spaces',
+    defaultCapacity: 44,
+  },
+];
+
+export function computeShapedDimensions(
+  baseWidth: number,
+  baseDepth: number,
+  shape: RoomShapeConfig,
+): { width: number; depth: number } {
+  const area = baseWidth * baseDepth;
+  if (shape === 'wide') {
+    const w = Math.max(4, Math.round(baseWidth * 1.25));
+    const d = Math.max(4, Math.round(area / w));
+    return { width: w, depth: d };
+  }
+  if (shape === 'deep') {
+    const d = Math.max(4, Math.round(baseDepth * 1.25));
+    const w = Math.max(4, Math.round(area / d));
+    return { width: w, depth: d };
+  }
+  if (shape === 'rectangular') {
+    const w = Math.max(4, Math.round(baseWidth * 1.15));
+    const d = Math.max(4, Math.round(area / w));
+    return { width: w, depth: d };
+  }
+  return { width: baseWidth, depth: baseDepth };
+}
+
+export type BuildingRole = 'owner' | 'co-owner' | 'builder' | 'member' | 'visitor';
+
+export type BuildingPermissionKey =
+  | 'buildingAccess'
+  | 'roomAccess'
+  | 'construction'
+  | 'furnitureEditing'
+  | 'structuralEditing'
+  | 'doorPlacement'
+  | 'expansion'
+  | 'saving'
+  | 'publishing'
+  | 'visibilityManagement'
+  | 'capacityManagement'
+  | 'communicationManagement'
+  | 'memberManagement'
+  | 'builderManagement'
+  | 'visitorManagement'
+  | 'buildingSettings'
+  | 'ownershipAdmin';
+
+export const BUILDING_PERMISSION_LABELS: Record<BuildingPermissionKey, string> = {
+  buildingAccess: 'Enter building',
+  roomAccess: 'Enter restricted rooms',
+  construction: 'Build & construct',
+  furnitureEditing: 'Edit furniture & decor',
+  structuralEditing: 'Edit walls & structure',
+  doorPlacement: 'Place & edit doors',
+  expansion: 'Add connected spaces',
+  saving: 'Save building changes',
+  publishing: 'Go Live / Take Offline',
+  visibilityManagement: 'Manage Public / Private',
+  capacityManagement: 'Manage room capacities',
+  communicationManagement: 'Moderate voice & text',
+  memberManagement: 'Manage members & invites',
+  builderManagement: 'Manage builders',
+  visitorManagement: 'Kick / manage visitors',
+  buildingSettings: 'Edit building info',
+  ownershipAdmin: 'Ownership administration',
+};
+
+export type BuildingPermissionsMap = Record<BuildingPermissionKey, boolean>;
+
+export function getDefaultRolePermissions(role: BuildingRole): BuildingPermissionsMap {
+  const allFalse: BuildingPermissionsMap = {
+    buildingAccess: false,
+    roomAccess: false,
+    construction: false,
+    furnitureEditing: false,
+    structuralEditing: false,
+    doorPlacement: false,
+    expansion: false,
+    saving: false,
+    publishing: false,
+    visibilityManagement: false,
+    capacityManagement: false,
+    communicationManagement: false,
+    memberManagement: false,
+    builderManagement: false,
+    visitorManagement: false,
+    buildingSettings: false,
+    ownershipAdmin: false,
+  };
+  if (role === 'owner') {
+    return Object.keys(allFalse).reduce((acc, k) => {
+      acc[k as BuildingPermissionKey] = true;
+      return acc;
+    }, {} as BuildingPermissionsMap);
+  }
+  if (role === 'co-owner') {
+    return {
+      ...allFalse,
+      buildingAccess: true,
+      roomAccess: true,
+      construction: true,
+      furnitureEditing: true,
+      structuralEditing: true,
+      doorPlacement: true,
+      expansion: true,
+      saving: true,
+      publishing: true,
+      visibilityManagement: true,
+      capacityManagement: true,
+      communicationManagement: true,
+      memberManagement: true,
+      builderManagement: true,
+      visitorManagement: true,
+      buildingSettings: true,
+      ownershipAdmin: false,
+    };
+  }
+  if (role === 'builder') {
+    return {
+      ...allFalse,
+      buildingAccess: true,
+      roomAccess: true,
+      construction: true,
+      furnitureEditing: true,
+      structuralEditing: true,
+      doorPlacement: true,
+      expansion: true,
+      saving: true,
+    };
+  }
+  if (role === 'member') {
+    return {
+      ...allFalse,
+      buildingAccess: true,
+      roomAccess: true,
+    };
+  }
+  return {
+    ...allFalse,
+    buildingAccess: true,
+  };
+}
+
+export interface BuildingMemberRecord {
+  userId: string;
+  displayName: string;
+  handle: string;
+  role: BuildingRole;
+  isCommModerator?: boolean;
+  overrides?: Partial<BuildingPermissionsMap>;
+  addedAt: number;
+}
+
+export interface BuildingAccessRequest {
+  id: string;
+  userId: string;
+  displayName: string;
+  handle: string;
+  status: 'pending' | 'approved' | 'declined';
+  createdAt: number;
+}
+
+export type RoomVoiceMode =
+  | 'everyone'
+  | 'approved_members'
+  | 'owner_management'
+  | 'host_controlled'
+  | 'no_voice';
+
+export type RoomTextMode =
+  | 'everyone'
+  | 'members_only'
+  | 'approved_only'
+  | 'management_only'
+  | 'read_only'
+  | 'off';
+
+export const ROOM_VOICE_MODE_LABELS: Record<RoomVoiceMode, string> = {
+  everyone: 'Everyone can speak',
+  approved_members: 'Approved members only',
+  owner_management: 'Owner and management only',
+  host_controlled: 'Host-controlled speaking',
+  no_voice: 'No voice chat',
+};
+
+export const ROOM_TEXT_MODE_LABELS: Record<RoomTextMode, string> = {
+  everyone: 'Everyone can send messages',
+  members_only: 'Members only',
+  approved_only: 'Approved players only',
+  management_only: 'Owner and management only',
+  read_only: 'Read-only (no player messages)',
+  off: 'Text chat off',
+};
+
+export interface SpeakingRequestRecord {
+  id: string;
+  userId: string;
+  displayName: string;
+  spaceId: string;
+  createdAt: number;
+}
+
+export interface TempSpeakingGrant {
+  userId: string;
+  displayName: string;
+  spaceId: string;
+  grantedBy: string;
+  grantedAt: number;
+  expiresAt: number | null; // null = until revoked
+}
+
+export interface RoomCommSettings {
+  voiceMode: RoomVoiceMode;
+  textMode: RoomTextMode;
+  approvedSpeakers: string[]; // permanent approved speaker userIds
+  approvedTexters: string[];
+  mutedVoiceUsers: string[];
+  mutedTextUsers: string[];
+  tempSpeakingGrants: TempSpeakingGrant[];
+  speakingRequests: SpeakingRequestRecord[];
+}
+
+export const DEFAULT_ROOM_COMM_SETTINGS = (): RoomCommSettings => ({
+  voiceMode: 'everyone',
+  textMode: 'everyone',
+  approvedSpeakers: [],
+  approvedTexters: [],
+  mutedVoiceUsers: [],
+  mutedTextUsers: [],
+  tempSpeakingGrants: [],
+  speakingRequests: [],
+});
+
+export interface BuildingModerationLog {
+  id: string;
+  actorId: string;
+  actorName: string;
+  targetId: string;
+  targetName: string;
+  buildingId: string;
+  spaceId: string;
+  spaceName: string;
+  action: string;
+  temporary: boolean;
+  timestamp: number;
+}
+
+export interface BuildingWallSegment {
+  id: string;
+  kind: 'wall' | 'column';
+  x: number;
+  z: number;
+  length: number;
+  rotationDeg: number; // 0 or 90
+  color: string;
+}
+
+export interface BuildingDoorConnection {
+  id: string;
+  label: string;
+  sublabel: string;
+  wall: 'north' | 'south' | 'west' | 'east';
+  offset: number; // local X for N/S walls, local Z for E/W walls
+  isDouble: boolean;
+  targetRoomId: string; // 'L1' for main exit, or connected space id
+  spawnX: number;
+  spawnZ: number;
+}
+
+export interface BuildingSpaceRecord {
+  id: string; // e.g., BLDG-xxxx-MAIN or BLDG-xxxx-SP2
+  name: string;
+  isMainSpace: boolean;
+  presetId: MainBuildingPresetId | ConnectedRoomPresetId;
+  shape: RoomShapeConfig;
+  width: number;
+  depth: number;
+  capacity: number;
+  floorColor: string;
+  wallColor: string;
+  lightingMood: 'daylight' | 'warm' | 'evening' | 'club';
+  walls: BuildingWallSegment[];
+  doors: BuildingDoorConnection[];
+  commSettings: RoomCommSettings;
+}
+
+export interface BuildingVersionSnapshot {
+  id: string;
+  label: string;
+  savedAt: number;
+  savedBy: string;
+  spaces: BuildingSpaceRecord[];
+  furnitureBySpace: Record<string, PlacedFurnitureItem[]>;
+}
+
+export interface PlayerBuildingRecord {
+  id: string;
+  name: string;
+  description: string;
+  category: BuildingCategory;
+  accentColor: string;
+  ownerId: string;
+  ownerName: string;
+  ownerHandle: string;
+  status: BuildingStatus;
+  visibility: BuildingVisibility;
+  mainPresetId: MainBuildingPresetId;
+  shape: RoomShapeConfig;
+  firstConfig: BuildingFirstConfig;
+  totalCapacity: number;
+  featured?: boolean;
+  visitCount: number;
+  createdAt: number;
+  updatedAt: number;
+  publishedAt?: number;
+  spaces: BuildingSpaceRecord[];
+  members: BuildingMemberRecord[];
+  accessRequests: BuildingAccessRequest[];
+  moderationLogs: BuildingModerationLog[];
+  versions: BuildingVersionSnapshot[];
+}
+

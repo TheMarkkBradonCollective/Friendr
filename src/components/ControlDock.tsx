@@ -20,6 +20,8 @@ interface ControlDockProps {
   isSitting: boolean;
   chatOpen?: boolean;
   decorateMode?: boolean;
+  joystickDisabled?: boolean;
+  hasVisibleMeters?: boolean;
   onMobileMoveChange?: (vec: { x: number; z: number }) => void;
   onCycleCameraView: () => void;
   onCycleIsoZoomPreset: () => void;
@@ -163,6 +165,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   isSitting,
   chatOpen = false,
   decorateMode = false,
+  joystickDisabled = false,
+  hasVisibleMeters = false,
   onMobileMoveChange,
   onCycleCameraView,
   onCycleIsoZoomPreset,
@@ -179,8 +183,13 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     elevId && elevFloor === currentFloorId && !elevIsMoving && Boolean(elevTr?.doorsOpen),
   );
 
+  // PDF Section 21: Joystick is off while any item menu, control panel, or modal is open
   const showThirdPersonJoystick =
-    cameraView === 'third-person' && !decorateMode && !chatOpen && Boolean(onMobileMoveChange);
+    cameraView === 'third-person' &&
+    !decorateMode &&
+    !chatOpen &&
+    !joystickDisabled &&
+    Boolean(onMobileMoveChange);
 
   return (
     <>
@@ -236,7 +245,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               ) : (
                 <>
                   <DoorOpen className="w-3.5 h-3.5 text-[#F28FB1] shrink-0" />
-                  <span>Enter {nearbyIsoPortal.label}</span>
+                  <span>
+                    {nearbyIsoPortal.isDepartureGateway
+                      ? 'Open Destination Menu (Main Doors)'
+                      : `Enter ${nearbyIsoPortal.label}`}
+                  </span>
                   <span className="font-mono text-[10px] text-white/70 shrink-0">E</span>
                 </>
               )}
@@ -256,7 +269,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
       )}
 
       {/* Bottom-Right Minimal Camera Controls (Z: Zoom, F: Follow, V: Camera View) */}
-      <div className="fixed right-3 bottom-[78px] z-20 flex items-center gap-1 p-1 bg-[#FFFFFF]/[0.96] border border-[#181A1F]/12 rounded-xl shadow-md">
+      <div
+        className={`fixed right-3 z-20 flex items-center gap-1 p-1 bg-[#FFFFFF]/[0.96] border border-[#181A1F]/12 rounded-xl shadow-md transition-[bottom] duration-200 ${
+          hasVisibleMeters ? 'bottom-[100px]' : 'bottom-[78px]'
+        }`}
+      >
         <button
           type="button"
           onClick={onCycleIsoZoomPreset}

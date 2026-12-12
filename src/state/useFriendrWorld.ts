@@ -8,26 +8,54 @@ import {
   AuthAccountRecord,
   AvatarEmoteId,
   AvatarLoadout,
+  BuildingCategory,
+  BuildingFirstConfig,
+  BuildingModerationLog,
+  BuildingPermissionKey,
+  BuildingRole,
+  BuildingSpaceRecord,
+  BuildingVisibility,
+  BuildingWallSegment,
+  ConnectedRoomPresetId,
   DEFAULT_LOADOUT,
+  DEFAULT_ROOM_COMM_SETTINGS,
   DEFAULT_SETTINGS,
+  DEFAULT_SURVIVAL_METERS,
   DirectMessage,
   DoorTransitEvent,
   ElevatorTransitState,
   FriendRequestRecord,
+  MainBuildingPresetId,
   ModerationReport,
   PeerAvatarState,
+  PendingGiftOffer,
   PlacedFurnitureItem,
+  PlayerBuildingRecord,
   PlayerProgression,
   ROOM_TEMPLATES,
   RoomAccessMode,
   RoomChatMessage,
   RoomPermissionState,
+  RoomShapeConfig,
   RoomTemplateId,
+  RoomTextMode,
+  RoomVoiceMode,
   SavedOutfitRecord,
+  SurvivalMeters,
   VoiceRangeMode,
   WalletTransaction,
   computeAgeTier,
 } from '../data/friendrTypes';
+import {
+  canAccessPrivateBuilding,
+  canManageBuildingComm,
+  computeBuildingFootprintStats,
+  createNewPlayerBuilding,
+  evaluateRoomCommunicationRights,
+  hasBuildingPermission,
+  oppositeWall,
+  validateConnectedSpaceExpansion,
+} from '../data/buildingEngine';
 import { FURNITURE_BY_ID, GUEST_STARTER_INVENTORY } from '../data/furnitureCatalog';
 import { ELEVATORS, FLOOR_ORDER, FloorId, LOFT_ROOMS } from '../data/promenadeSpec';
 import { getRoomShell } from '../data/roomShells';
@@ -52,12 +80,14 @@ interface SharedWorldSnapshot {
   roomPermissions: Record<string, RoomPermissionState>;
   roomFurniture: Record<string, PlacedFurnitureItem[]>;
   elevatorFloorMap: Record<string, FloorId>;
+  playerBuildings: Record<string, PlayerBuildingRecord>;
 }
 
 interface ClientProfileSnapshot {
   loadout: AvatarLoadout;
   bio: string;
   progression: PlayerProgression;
+  survivalMeters: SurvivalMeters;
   assignedLoftId: string | null;
   savedLoftLayout: PlacedFurnitureItem[];
   savedRoomTemplate: RoomTemplateId | null;
@@ -126,6 +156,7 @@ function createInitialSharedWorld(): SharedWorldSnapshot {
     roomPermissions: {},
     roomFurniture: {},
     elevatorFloorMap: elevMap,
+    playerBuildings: {},
   };
 }
 
@@ -149,6 +180,7 @@ function loadSharedWorld(): SharedWorldSnapshot {
       roomPermissions: cleanedPerms,
       roomFurniture: parsed.roomFurniture || {},
       elevatorFloorMap: { ...fallback.elevatorFloorMap, ...(parsed.elevatorFloorMap || {}) },
+      playerBuildings: parsed.playerBuildings || {},
     };
   } catch {
     return createInitialSharedWorld();
@@ -182,6 +214,7 @@ function createInitialClientProfile(
       achievementDates: {},
       lastStreakClaimDate: '',
     },
+    survivalMeters: DEFAULT_SURVIVAL_METERS(),
     assignedLoftId: null,
     savedLoftLayout: [],
     savedRoomTemplate: null,
@@ -250,6 +283,9 @@ function loadClientProfile(
       loadout: { ...base.loadout, ...(parsed.loadout || {}) },
       bio: parsed.bio ?? base.bio,
       progression: { ...base.progression, ...(parsed.progression || {}) },
+      survivalMeters: parsed.survivalMeters
+        ? { ...DEFAULT_SURVIVAL_METERS(), ...parsed.survivalMeters }
+        : DEFAULT_SURVIVAL_METERS(),
       assignedLoftId: null, // Fresh room is assigned on every load-in
       savedLoftLayout: Array.isArray(parsed.savedLoftLayout) ? parsed.savedLoftLayout : [],
       savedRoomTemplate: parsed.savedRoomTemplate ?? null,
@@ -324,6 +360,13 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
 
   const [remotePeers, setRemotePeers] = useState<Record<string, PeerAvatarState>>({});
   const [doorTransitEvents, setDoorTransitEvents] = useState<DoorTransitEvent[]>([]);
+  const [incomingGiftOffers, setIncomingGiftOffers] = useState<PendingGiftOffer[]>([]);
+  const [evacuationSignal, setEvacuationSignal] = useState<{
+    buildingId: string;
+    buildingName: string;
+    reason: string;
+    timestamp: number;
+  } | null>(null);
   const [roomMessages, setRoomMessages] = useState<RoomChatMessage[]>([]);
   const [toastQueue, setToastQueue] = useState<
     { id: string; title: string; subtitle: string; tone: 'pink' | 'blue' | 'yellow' | 'red' }[]
@@ -515,6 +558,8 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       loaded.loadout.displayName = match.username;
       loaded.loadout.handle = match.handle;
       loaded.assignedLoftId = null; // Assign first free room fresh on every load-in
+      // PDF Section 21: Hunger and thirst return to 100 and intox returns to 0 on fresh sign-in
+      loaded.survivalMeters = DEFAULT_SURVIVAL_METERS();
       setProfile(loaded);
       return { ok: true };
     },
@@ -1075,37 +1120,73 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
               [evData.peerId]: { ...existing, doorTransit: evData },
             };
           });
-        } else if (msg.type === 'item_gift' && msg.payload) {
-          const gift = msg.payload as {
-            id: string;
+        } else if (msg.type === 'item_gift_offer' && msg.payload) {
+          const offer = msg.payload as PendingGiftOffer;
+          if (offer.toId === sessionId) {
+            setIncomingGiftOffers((prev) => {
+              if (prev.some((o) => o.id === offer.id)) return prev;
+              return [...prev, offer];
+            });
+            pushToast('Item Offered', `${offer.fromName} offers you ${offer.itemName}.`, 'pink');
+          }
+        } else if (msg.type === 'item_gift_response' && msg.payload) {
+          const res = msg.payload as {
+            offerId: string;
             fromId: string;
-            fromName: string;
             toId: string;
+            toName: string;
             catalogId: string;
-            timestamp: number;
+            itemName: string;
+            accepted: boolean;
           };
-          if (gift.toId === sessionId) {
-            const item = FURNITURE_BY_ID[gift.catalogId];
-            if (item) {
-              setProfile((prev) => ({
-                ...prev,
-                ownedFurnitureIds: [...prev.ownedFurnitureIds, gift.catalogId],
-                notifications: (
-                  [
-                    {
-                      id: `notif_gift_${gift.id}`,
-                      category: 'economy',
-                      title: `Gift from ${gift.fromName}`,
-                      body: `${gift.fromName} gave you ${item.name}.`,
-                      read: false,
-                      timestamp: gift.timestamp,
-                    },
-                    ...prev.notifications,
-                  ] as AppNotification[]
-                ).slice(0, 60),
-              }));
-              pushToast('Gift Received', `${gift.fromName} gave you ${item.name}!`, 'pink');
+          if (res.fromId === sessionId) {
+            if (res.accepted) {
+              const now = Date.now();
+              setProfile((prev) => {
+                const idx = prev.ownedFurnitureIds.indexOf(res.catalogId);
+                if (idx < 0) return prev;
+                const nextOwned = [...prev.ownedFurnitureIds];
+                nextOwned.splice(idx, 1);
+                return {
+                  ...prev,
+                  ownedFurnitureIds: nextOwned,
+                  progression: {
+                    ...prev.progression,
+                    aura: prev.progression.aura + 5,
+                  },
+                  activityLogs: (
+                    [
+                      {
+                        id: `act_give_${now}`,
+                        metric: 'aura',
+                        delta: 5,
+                        reason: `Gave ${res.itemName} to ${res.toName}`,
+                        timestamp: now,
+                      },
+                      ...prev.activityLogs,
+                    ] as ActivityLogEntry[]
+                  ).slice(0, 80),
+                };
+              });
+              pushToast('Gift Accepted', `${res.toName} accepted your ${res.itemName} (+5 Aura).`, 'pink');
+            } else {
+              pushToast('Offer Declined', `${res.toName} refused ${res.itemName}. Item stayed with you.`, 'blue');
             }
+          }
+        } else if (msg.type === 'building_evacuate' && msg.payload) {
+          const ev = msg.payload as {
+            buildingId: string;
+            buildingName: string;
+            actorId: string;
+            reason: string;
+          };
+          if (ev.actorId !== sessionId) {
+            setEvacuationSignal({
+              buildingId: ev.buildingId,
+              buildingName: ev.buildingName,
+              reason: ev.reason,
+              timestamp: Date.now(),
+            });
           }
         } else if (msg.type === 'world_sync' && msg.payload) {
           setSharedWorld(msg.payload as SharedWorldSnapshot);
@@ -1286,6 +1367,93 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     [authSession?.dob, authSession?.emailVerified, authSession?.isGuest],
   );
 
+  // PDF Section 21: Hunger (-1/108s), Thirst (-1/54s), Intox (-1/180s) live tick while in world
+  useEffect(() => {
+    if (!authSession?.authenticated || !isWorldActive) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setProfile((prev) => {
+        const m = prev.survivalMeters || DEFAULT_SURVIVAL_METERS();
+        const dtSec = Math.max(0, Math.min(30, (now - m.lastTickAt) / 1000));
+        if (dtSec < 0.5) return prev;
+        const nextHunger = Math.max(0, m.hunger - dtSec / 108);
+        const nextThirst = Math.max(0, m.thirst - dtSec / 54);
+        const nextIntox = Math.max(0, m.intox - dtSec / 180);
+        return {
+          ...prev,
+          survivalMeters: {
+            hunger: nextHunger,
+            thirst: nextThirst,
+            intox: nextIntox,
+            lastTickAt: now,
+          },
+        };
+      });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [authSession?.authenticated, isWorldActive]);
+
+  // Periodically prune expired temporary speaking grants in the current player building
+  useEffect(() => {
+    if (!currentRoomId.startsWith('BLDG-')) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      let needsPrune = false;
+      for (const b of Object.values(sharedWorld.playerBuildings)) {
+        for (const sp of b.spaces) {
+          if (
+            sp.commSettings.tempSpeakingGrants.some(
+              (g) => g.expiresAt !== null && g.expiresAt <= now,
+            )
+          ) {
+            needsPrune = true;
+            break;
+          }
+        }
+        if (needsPrune) break;
+      }
+      if (!needsPrune) return;
+      updateSharedWorld((prev) => {
+        const nextBuildings: Record<string, PlayerBuildingRecord> = { ...prev.playerBuildings };
+        for (const [bid, b] of Object.entries(prev.playerBuildings)) {
+          let bChanged = false;
+          const nextSpaces = b.spaces.map((sp) => {
+            const filtered = sp.commSettings.tempSpeakingGrants.filter(
+              (g) => g.expiresAt === null || g.expiresAt > now,
+            );
+            if (filtered.length !== sp.commSettings.tempSpeakingGrants.length) {
+              bChanged = true;
+              return {
+                ...sp,
+                commSettings: { ...sp.commSettings, tempSpeakingGrants: filtered },
+              };
+            }
+            return sp;
+          });
+          if (bChanged) {
+            nextBuildings[bid] = { ...b, spaces: nextSpaces };
+          }
+        }
+        return { ...prev, playerBuildings: nextBuildings };
+      });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [currentRoomId, sharedWorld.playerBuildings, updateSharedWorld]);
+
+  const getBuildingOccupancy = useCallback(
+    (buildingId: string): number => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg) return 0;
+      const spaceIds = new Set(bldg.spaces.map((s) => s.id));
+      let count = isWorldActive && spaceIds.has(currentRoomId) ? 1 : 0;
+      for (const p of allOtherPeers) {
+        if (spaceIds.has(p.roomId)) count += 1;
+      }
+      return count;
+    },
+    [allOtherPeers, currentRoomId, isWorldActive, sharedWorld.playerBuildings],
+  );
+
   const canEnterRoom = useCallback(
     (roomId: string): { allowed: boolean; reason?: string } => {
       // Enforce Age & Safety gate on Level 2 North Wing (Casino / 21+ VIP Entertainment Lounge)
@@ -1296,10 +1464,64 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         };
       }
 
+      // Player-owned building checks (Sections 36 & 37)
+      if (roomId.startsWith('BLDG-')) {
+        const bldg = Object.values(sharedWorld.playerBuildings).find((b) =>
+          b.spaces.some((s) => s.id === roomId),
+        );
+        if (!bldg) {
+          return { allowed: false, reason: 'This building is no longer available.' };
+        }
+        const space = bldg.spaces.find((s) => s.id === roomId)!;
+        const canBuildOrManage =
+          bldg.ownerId === sessionId ||
+          hasBuildingPermission(bldg, sessionId, 'construction') ||
+          hasBuildingPermission(bldg, sessionId, 'buildingSettings');
+
+        if (bldg.status !== 'LIVE' && !canBuildOrManage) {
+          return {
+            allowed: false,
+            reason: `${bldg.name} is currently ${bldg.status.toLowerCase()} and closed to visitors.`,
+          };
+        }
+        if (bldg.visibility === 'PRIVATE' && !canAccessPrivateBuilding(bldg, sessionId)) {
+          return {
+            allowed: false,
+            reason: `${bldg.name} is a private location. Request access or wait for an invite.`,
+          };
+        }
+
+        // Check building-wide total capacity if entering from outside the building
+        const alreadyInBuilding = bldg.spaces.some((s) => s.id === currentRoomId);
+        if (!alreadyInBuilding) {
+          const bldgOcc = getBuildingOccupancy(bldg.id);
+          if (bldgOcc >= bldg.totalCapacity) {
+            return {
+              allowed: false,
+              reason: 'THIS ROOM IS CURRENTLY FULL.',
+            };
+          }
+        }
+
+        // Check individual room capacity (exact PDF Section 36 message!)
+        const spaceOcc = getRoomOccupancy(space.id);
+        if (currentRoomId !== space.id && spaceOcc >= space.capacity) {
+          return {
+            allowed: false,
+            reason: 'THIS ROOM IS CURRENTLY FULL.',
+          };
+        }
+        return { allowed: true };
+      }
+
       // Enforce real elevator rule: can only board an elevator car when it is on your current floor and doors are open
       if (roomId.startsWith('ELEV-') && !currentRoomId.startsWith('ELEV-')) {
         const elevId = roomId.replace('ELEV-', '');
-        const currentSpec = getRoomShell(currentRoomId, sharedWorld.elevatorFloorMap);
+        const currentSpec = getRoomShell(
+          currentRoomId,
+          sharedWorld.elevatorFloorMap,
+          sharedWorld.playerBuildings,
+        );
         const liftFloor = sharedWorld.elevatorFloorMap[elevId];
         const tr = elevatorTransit[elevId];
         if (tr?.isMoving) {
@@ -1322,12 +1544,16 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         }
       }
 
-      const spec = getRoomShell(roomId, sharedWorld.elevatorFloorMap);
+      const spec = getRoomShell(
+        roomId,
+        sharedWorld.elevatorFloorMap,
+        sharedWorld.playerBuildings,
+      );
       const occupancy = getRoomOccupancy(roomId);
       if (currentRoomId !== roomId && occupancy >= spec.capacity) {
         return {
           allowed: false,
-          reason: `${spec.title} is full (${occupancy}/${spec.capacity}).`,
+          reason: 'THIS ROOM IS CURRENTLY FULL.',
         };
       }
 
@@ -1356,10 +1582,12 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       ageTier,
       currentRoomId,
       elevatorTransit,
+      getBuildingOccupancy,
       getRoomOccupancy,
       profile.friends,
       sessionId,
       sharedWorld.elevatorFloorMap,
+      sharedWorld.playerBuildings,
       sharedWorld.roomPermissions,
     ],
   );
@@ -1520,7 +1748,11 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
   const savePlayerLocation = useCallback(
     (roomId: string, x: number, z: number) => {
       if (roomId.startsWith('ELEV-')) return;
-      const spec = getRoomShell(roomId, sharedWorld.elevatorFloorMap);
+      const spec = getRoomShell(
+        roomId,
+        sharedWorld.elevatorFloorMap,
+        sharedWorld.playerBuildings,
+      );
       setProfile((prev) => {
         const prevLoc = prev.lastLocation;
         if (
@@ -1542,7 +1774,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         };
       });
     },
-    [sharedWorld.elevatorFloorMap],
+    [sharedWorld.elevatorFloorMap, sharedWorld.playerBuildings],
   );
 
   // Resolve valid restore room on entry: never restores inside a closed lift or locked/stale room
@@ -1712,11 +1944,20 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
   const canPlaceFurnitureInRoom = useCallback(
     (roomId: string): boolean => {
       if (roomId.startsWith('ELEV-')) return false;
+      if (roomId.startsWith('BLDG-')) {
+        const bldg = Object.values(sharedWorld.playerBuildings).find((b) =>
+          b.spaces.some((s) => s.id === roomId),
+        );
+        if (!bldg) return false;
+        // PDF Section 36: Cannot edit structural/building layout while LIVE; take offline first
+        if (bldg.status === 'LIVE') return false;
+        return hasBuildingPermission(bldg, sessionId, 'furnitureEditing');
+      }
       const perm = sharedWorld.roomPermissions[roomId];
       if (!perm) return roomId === profile.assignedLoftId || !roomId.includes('-R');
       return perm.ownerId === sessionId;
     },
-    [profile.assignedLoftId, sessionId, sharedWorld.roomPermissions],
+    [profile.assignedLoftId, sessionId, sharedWorld.playerBuildings, sharedWorld.roomPermissions],
   );
 
   const buyFurnitureItem = useCallback(
@@ -1787,6 +2028,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     [profile.progression.tongbao, profile.progression.yuanzi, pushToast],
   );
 
+  // PDF Section 21 #7: Give shows the item to nearest player; stays with owner until recipient accepts!
   const giveFurnitureItem = useCallback(
     (catalogId: string, recipient: PeerAvatarState): boolean => {
       const item = FURNITURE_BY_ID[catalogId];
@@ -1797,53 +2039,75 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       }
 
       const now = Date.now();
-      setProfile((prev) => {
-        const idx = prev.ownedFurnitureIds.indexOf(catalogId);
-        if (idx < 0) return prev;
-        const nextOwned = [...prev.ownedFurnitureIds];
-        nextOwned.splice(idx, 1);
-        return {
-          ...prev,
-          ownedFurnitureIds: nextOwned,
-          progression: {
-            ...prev.progression,
-            aura: prev.progression.aura + 5,
-          },
-          activityLogs: (
-            [
-              {
-                id: `act_give_${now}`,
-                metric: 'aura',
-                delta: 5,
-                reason: `Gave ${item.name} to ${recipient.loadout.displayName}`,
-                timestamp: now,
-              },
-              ...prev.activityLogs,
-            ] as ActivityLogEntry[]
-          ).slice(0, 80),
-        };
-      });
+      const offer: PendingGiftOffer = {
+        id: `offer_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        fromId: sessionId,
+        fromName: profile.loadout.displayName,
+        toId: recipient.id,
+        toName: recipient.loadout.displayName,
+        catalogId,
+        itemName: item.name,
+        timestamp: now,
+      };
 
       channelRef.current?.postMessage({
-        type: 'item_gift',
-        payload: {
-          id: `gift_${now}_${Math.random().toString(36).slice(2, 6)}`,
-          fromId: sessionId,
-          fromName: profile.loadout.displayName,
-          toId: recipient.id,
-          catalogId,
-          timestamp: now,
-        },
+        type: 'item_gift_offer',
+        payload: offer,
       });
 
       pushToast(
-        'Item Given',
-        `Gave ${item.name} to ${recipient.loadout.displayName}.`,
+        'Offer Sent',
+        `Offered ${item.name} to ${recipient.loadout.displayName}. Waiting for acceptance.`,
         'pink',
       );
       return true;
     },
     [profile.loadout.displayName, profile.ownedFurnitureIds, pushToast, sessionId],
+  );
+
+  const respondToGiftOffer = useCallback(
+    (offerId: string, accepted: boolean) => {
+      const offer = incomingGiftOffers.find((o) => o.id === offerId);
+      if (!offer) return;
+      setIncomingGiftOffers((prev) => prev.filter((o) => o.id !== offerId));
+
+      if (accepted) {
+        setProfile((prev) => ({
+          ...prev,
+          ownedFurnitureIds: [...prev.ownedFurnitureIds, offer.catalogId],
+          notifications: (
+            [
+              {
+                id: `notif_gift_${offer.id}`,
+                category: 'social',
+                title: `Gift from ${offer.fromName}`,
+                body: `You accepted ${offer.itemName} from ${offer.fromName}.`,
+                read: false,
+                timestamp: Date.now(),
+              },
+              ...prev.notifications,
+            ] as AppNotification[]
+          ).slice(0, 60),
+        }));
+        pushToast('Gift Accepted', `Received ${offer.itemName} from ${offer.fromName}.`, 'pink');
+      } else {
+        pushToast('Gift Refused', `Declined ${offer.itemName} from ${offer.fromName}.`, 'blue');
+      }
+
+      channelRef.current?.postMessage({
+        type: 'item_gift_response',
+        payload: {
+          offerId: offer.id,
+          fromId: offer.fromId,
+          toId: sessionId,
+          toName: profile.loadout.displayName,
+          catalogId: offer.catalogId,
+          itemName: offer.itemName,
+          accepted,
+        },
+      });
+    },
+    [incomingGiftOffers, profile.loadout.displayName, pushToast, sessionId],
   );
 
   const useConsumableItem = useCallback(
@@ -1857,14 +2121,25 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
 
       const now = Date.now();
       const verb = item.consumeVerb || 'Used';
+      const hungerAdd = item.hungerBoost || 0;
+      const thirstAdd = item.thirstBoost || 0;
+      const intoxAdd = item.intoxBoost || 0;
+
       setProfile((prev) => {
         const idx = prev.ownedFurnitureIds.indexOf(catalogId);
         if (idx < 0) return prev;
         const nextOwned = [...prev.ownedFurnitureIds];
         nextOwned.splice(idx, 1);
+        const curMeters = prev.survivalMeters || DEFAULT_SURVIVAL_METERS();
         return {
           ...prev,
           ownedFurnitureIds: nextOwned,
+          survivalMeters: {
+            hunger: Math.min(100, curMeters.hunger + hungerAdd),
+            thirst: Math.min(100, curMeters.thirst + thirstAdd),
+            intox: Math.min(100, curMeters.intox + intoxAdd),
+            lastTickAt: now,
+          },
           progression: {
             ...prev.progression,
             pulse: prev.progression.pulse + 5,
@@ -1884,9 +2159,13 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         };
       });
 
+      const effects: string[] = [];
+      if (hungerAdd > 0) effects.push(`+${hungerAdd} Hunger`);
+      if (thirstAdd > 0) effects.push(`+${thirstAdd} Thirst`);
+      if (intoxAdd > 0) effects.push(`+${intoxAdd} Intox`);
       pushToast(
         item.name,
-        `${verb} ${item.name} (+5 Pulse).`,
+        `${verb} ${item.name}${effects.length ? ` (${effects.join(' · ')})` : ''}.`,
         'blue',
       );
       return true;
@@ -1903,9 +2182,30 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
 
   const placeFurnitureInRoom = useCallback(
     (roomId: string, catalogId: string, x: number, z: number, rotationDeg: number): boolean => {
-      const spec = getRoomShell(roomId, sharedWorld.elevatorFloorMap);
+      const spec = getRoomShell(
+        roomId,
+        sharedWorld.elevatorFloorMap,
+        sharedWorld.playerBuildings,
+      );
       const item = FURNITURE_BY_ID[catalogId];
       if (!item) return false;
+
+      if (roomId.startsWith('BLDG-')) {
+        const bldg = Object.values(sharedWorld.playerBuildings).find((b) =>
+          b.spaces.some((s) => s.id === roomId),
+        );
+        if (bldg) {
+          const stats = computeBuildingFootprintStats(bldg, sharedWorld.roomFurniture);
+          if (stats.furnitureUsed >= stats.maxFurnitureBudget) {
+            pushToast(
+              'Asset Limit Reached',
+              `Max furniture budget (${stats.furnitureUsed}/${stats.maxFurnitureBudget}) reached for this ${stats.mainPresetLabel} building. Remove an item before placing more.`,
+              'red',
+            );
+            return false;
+          }
+        }
+      }
 
       for (const p of spec.portals) {
         const d = Math.hypot(x - p.x, z - p.z);
@@ -1924,6 +2224,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
         x,
         z,
         rotationDeg,
+        scale: 1,
       };
       const nextRoomItems = [...prevItems, placed];
 
@@ -1965,6 +2266,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       pushHistorySnapshot,
       pushToast,
       sharedWorld.elevatorFloorMap,
+      sharedWorld.playerBuildings,
       sharedWorld.roomFurniture,
       syncSavedLoftLayout,
       unlockAchievement,
@@ -1974,7 +2276,11 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
 
   const moveFurnitureInRoom = useCallback(
     (roomId: string, instanceId: string, x: number, z: number): boolean => {
-      const spec = getRoomShell(roomId, sharedWorld.elevatorFloorMap);
+      const spec = getRoomShell(
+        roomId,
+        sharedWorld.elevatorFloorMap,
+        sharedWorld.playerBuildings,
+      );
       for (const p of spec.portals) {
         if (Math.hypot(x - p.x, z - p.z) < 2.1) {
           pushToast('Door Clearance', 'Keep doorways clear so players can pass.', 'red');
@@ -2042,12 +2348,36 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     [pushHistorySnapshot, sharedWorld.roomFurniture, syncSavedLoftLayout, updateSharedWorld],
   );
 
+  const resizePlacedFurniture = useCallback(
+    (roomId: string, instanceId: string, scale: number) => {
+      const clamped = Math.max(0.75, Math.min(1.4, Math.round(scale * 20) / 20));
+      const prevItems = sharedWorld.roomFurniture[roomId] || [];
+      pushHistorySnapshot(prevItems);
+      const nextItems = prevItems.map((f) =>
+        f.instanceId === instanceId ? { ...f, scale: clamped } : f,
+      );
+      updateSharedWorld((prev) => ({
+        ...prev,
+        roomFurniture: {
+          ...prev.roomFurniture,
+          [roomId]: nextItems,
+        },
+      }));
+      syncSavedLoftLayout(roomId, nextItems);
+    },
+    [pushHistorySnapshot, sharedWorld.roomFurniture, syncSavedLoftLayout, updateSharedWorld],
+  );
+
   const duplicatePlacedFurniture = useCallback(
     (roomId: string, instanceId: string): string | null => {
       const list = sharedWorld.roomFurniture[roomId] || [];
       const source = list.find((f) => f.instanceId === instanceId);
       if (!source) return null;
-      const spec = getRoomShell(roomId, sharedWorld.elevatorFloorMap);
+      const spec = getRoomShell(
+        roomId,
+        sharedWorld.elevatorFloorMap,
+        sharedWorld.playerBuildings,
+      );
       const hw = Math.max(0.8, spec.width / 2 - 1.1);
       const hd = Math.max(0.8, spec.depth / 2 - 1.1);
 
@@ -2106,7 +2436,11 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     (roomId: string, templateId: RoomTemplateId) => {
       const tpl = ROOM_TEMPLATES.find((t) => t.id === templateId);
       if (!tpl) return;
-      const spec = getRoomShell(roomId, sharedWorld.elevatorFloorMap);
+      const spec = getRoomShell(
+        roomId,
+        sharedWorld.elevatorFloorMap,
+        sharedWorld.playerBuildings,
+      );
       const hw = Math.max(0.8, spec.width / 2 - 1.1);
       const hd = Math.max(0.8, spec.depth / 2 - 1.1);
       const prevItems = sharedWorld.roomFurniture[roomId] || [];
@@ -2518,6 +2852,1263 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     return roomMessages.filter((m) => m.roomId === currentRoomId && !blocked.has(m.senderId));
   }, [currentRoomId, profile.blockedIds, roomMessages]);
 
+  // ==================== SECTIONS 36 & 37: PLAYER-OWNED BUILDINGS & VENUES ENGINE ====================
+
+  const appendModLog = useCallback(
+    (
+      bldg: PlayerBuildingRecord,
+      spaceId: string,
+      targetId: string,
+      targetName: string,
+      action: string,
+      temporary: boolean,
+    ): BuildingModerationLog[] => {
+      const sp = bldg.spaces.find((s) => s.id === spaceId);
+      const entry: BuildingModerationLog = {
+        id: `mod_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        actorId: sessionId,
+        actorName: profile.loadout.displayName,
+        targetId,
+        targetName,
+        buildingId: bldg.id,
+        spaceId,
+        spaceName: sp?.name || 'Building',
+        action,
+        temporary,
+        timestamp: Date.now(),
+      };
+      return [entry, ...bldg.moderationLogs].slice(0, 120);
+    },
+    [profile.loadout.displayName, sessionId],
+  );
+
+  const createBuilding = useCallback(
+    (params: {
+      name: string;
+      description: string;
+      category: BuildingCategory;
+      accentColor: string;
+      visibility: BuildingVisibility;
+      mainPresetId: MainBuildingPresetId;
+      shape: RoomShapeConfig;
+      firstConfig: BuildingFirstConfig;
+    }): PlayerBuildingRecord => {
+      const bldg = createNewPlayerBuilding({
+        ownerId: sessionId,
+        ownerName: profile.loadout.displayName,
+        ownerHandle: profile.loadout.handle,
+        ...params,
+      });
+      updateSharedWorld((prev) => ({
+        ...prev,
+        playerBuildings: {
+          ...prev.playerBuildings,
+          [bldg.id]: bldg,
+        },
+        roomFurniture: {
+          ...prev.roomFurniture,
+          [bldg.spaces[0].id]: [],
+        },
+      }));
+      pushToast(
+        'Building Created',
+        `${bldg.name} (${bldg.spaces[0].width}m × ${bldg.spaces[0].depth}m) is ready in Build Mode.`,
+        'pink',
+      );
+      return bldg;
+    },
+    [profile.loadout.displayName, profile.loadout.handle, pushToast, sessionId, updateSharedWorld],
+  );
+
+  const saveBuildingDraft = useCallback(
+    (buildingId: string, label?: string) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || !hasBuildingPermission(bldg, sessionId, 'saving')) {
+        pushToast('Permission Denied', 'You do not have permission to save this building.', 'red');
+        return;
+      }
+      const now = Date.now();
+      const furnitureSnap: Record<string, PlacedFurnitureItem[]> = {};
+      for (const sp of bldg.spaces) {
+        furnitureSnap[sp.id] = (sharedWorld.roomFurniture[sp.id] || []).map((f) => ({ ...f }));
+      }
+      const snapshot = {
+        id: `ver_${now}`,
+        label: label || `Saved v${bldg.versions.length + 1}`,
+        savedAt: now,
+        savedBy: profile.loadout.displayName,
+        spaces: JSON.parse(JSON.stringify(bldg.spaces)) as BuildingSpaceRecord[],
+        furnitureBySpace: furnitureSnap,
+      };
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              status: cur.status === 'LIVE' ? 'LIVE' : 'SAVED',
+              updatedAt: now,
+              versions: [snapshot, ...cur.versions].slice(0, 15),
+            },
+          },
+        };
+      });
+      pushToast('Building Saved', `Saved "${snapshot.label}" (not published until GO LIVE).`, 'blue');
+    },
+    [
+      profile.loadout.displayName,
+      pushToast,
+      sessionId,
+      sharedWorld.playerBuildings,
+      sharedWorld.roomFurniture,
+      updateSharedWorld,
+    ],
+  );
+
+  const restoreBuildingVersion = useCallback(
+    (buildingId: string, versionId: string) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || !hasBuildingPermission(bldg, sessionId, 'saving')) return;
+      if (bldg.status === 'LIVE') {
+        pushToast('Take Offline First', 'Take the building offline before restoring a version.', 'red');
+        return;
+      }
+      const ver = bldg.versions.find((v) => v.id === versionId);
+      if (!ver) return;
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          roomFurniture: {
+            ...prev.roomFurniture,
+            ...ver.furnitureBySpace,
+          },
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              spaces: JSON.parse(JSON.stringify(ver.spaces)) as BuildingSpaceRecord[],
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+      pushToast('Version Restored', `Restored "${ver.label}".`, 'blue');
+    },
+    [pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const publishBuildingLive = useCallback(
+    (buildingId: string): boolean => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || !hasBuildingPermission(bldg, sessionId, 'publishing')) {
+        pushToast('Permission Denied', 'You do not have publishing rights for this building.', 'red');
+        return false;
+      }
+      const now = Date.now();
+      const furnitureSnap: Record<string, PlacedFurnitureItem[]> = {};
+      for (const sp of bldg.spaces) {
+        furnitureSnap[sp.id] = (sharedWorld.roomFurniture[sp.id] || []).map((f) => ({ ...f }));
+      }
+      const pubSnapshot = {
+        id: `ver_live_${now}`,
+        label: `Published LIVE (${new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
+        savedAt: now,
+        savedBy: profile.loadout.displayName,
+        spaces: JSON.parse(JSON.stringify(bldg.spaces)) as BuildingSpaceRecord[],
+        furnitureBySpace: furnitureSnap,
+      };
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              status: 'LIVE',
+              publishedAt: now,
+              updatedAt: now,
+              versions: [pubSnapshot, ...cur.versions].slice(0, 15),
+            },
+          },
+        };
+      });
+      pushToast(
+        'Building is LIVE',
+        `${bldg.name} is now open (${bldg.visibility}) and stays live even when you sign out.`,
+        'pink',
+      );
+      return true;
+    },
+    [
+      profile.loadout.displayName,
+      pushToast,
+      sessionId,
+      sharedWorld.playerBuildings,
+      sharedWorld.roomFurniture,
+      updateSharedWorld,
+    ],
+  );
+
+  const takeBuildingOfflineForEditing = useCallback(
+    (buildingId: string, setStatus: 'BUILDING' | 'OFFLINE' = 'BUILDING'): boolean => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || !hasBuildingPermission(bldg, sessionId, 'publishing')) {
+        pushToast('Permission Denied', 'You do not have permission to take this building offline.', 'red');
+        return false;
+      }
+      // Safely move any visitors inside back to Main Friendr Building (L1)
+      channelRef.current?.postMessage({
+        type: 'building_evacuate',
+        payload: {
+          buildingId,
+          buildingName: bldg.name,
+          actorId: sessionId,
+          reason: `${bldg.name} was taken offline by ${profile.loadout.displayName} for editing.`,
+        },
+      });
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              status: setStatus,
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+      pushToast(
+        setStatus === 'BUILDING' ? 'Building Offline for Editing' : 'Building Offline',
+        `${bldg.name} is now closed to new visitors. Click GO LIVE when ready to reopen.`,
+        'blue',
+      );
+      return true;
+    },
+    [profile.loadout.displayName, pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const setBuildingVisibility = useCallback(
+    (buildingId: string, visibility: BuildingVisibility) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || !hasBuildingPermission(bldg, sessionId, 'visibilityManagement')) {
+        pushToast('Permission Denied', 'You cannot change visibility for this building.', 'red');
+        return;
+      }
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: { ...cur, visibility, updatedAt: Date.now() },
+          },
+        };
+      });
+      pushToast('Visibility Updated', `${bldg.name} is now ${visibility}.`, 'blue');
+    },
+    [pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const updateBuildingMeta = useCallback(
+    (
+      buildingId: string,
+      patch: Partial<
+        Pick<PlayerBuildingRecord, 'name' | 'description' | 'category' | 'accentColor' | 'totalCapacity'>
+      >,
+    ) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg) return;
+      const needsCapPerm = patch.totalCapacity !== undefined;
+      if (needsCapPerm && !hasBuildingPermission(bldg, sessionId, 'capacityManagement')) {
+        pushToast('Permission Denied', 'You cannot change capacity.', 'red');
+        return;
+      }
+      if (!needsCapPerm && !hasBuildingPermission(bldg, sessionId, 'buildingSettings')) {
+        pushToast('Permission Denied', 'You cannot edit building info.', 'red');
+        return;
+      }
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              ...patch,
+              totalCapacity:
+                patch.totalCapacity !== undefined
+                  ? Math.max(1, Math.min(200, Math.round(patch.totalCapacity)))
+                  : cur.totalCapacity,
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+    },
+    [pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const recordBuildingVisit = useCallback(
+    (buildingId: string) => {
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: { ...cur, visitCount: (cur.visitCount || 0) + 1 },
+          },
+        };
+      });
+    },
+    [updateSharedWorld],
+  );
+
+  // Door-based expansion (Section 36 & Section 37)
+  const addConnectedSpaceToBuilding = useCallback(
+    (params: {
+      buildingId: string;
+      sourceSpaceId: string;
+      wall: 'north' | 'south' | 'west' | 'east';
+      roomName: string;
+      presetId: ConnectedRoomPresetId;
+      shape: RoomShapeConfig;
+    }): { ok: boolean; error?: string; newSpaceId?: string } => {
+      const bldg = sharedWorld.playerBuildings[params.buildingId];
+      if (!bldg) return { ok: false, error: 'Building not found.' };
+      if (bldg.status === 'LIVE') {
+        return { ok: false, error: 'Take the building offline before adding connected spaces.' };
+      }
+      if (!hasBuildingPermission(bldg, sessionId, 'expansion')) {
+        return { ok: false, error: 'You do not have permission to expand this building.' };
+      }
+
+      const sourceSpace = bldg.spaces.find((s) => s.id === params.sourceSpaceId);
+      if (!sourceSpace) return { ok: false, error: 'Source space not found.' };
+
+      const check = validateConnectedSpaceExpansion(
+        bldg,
+        params.presetId,
+        params.shape,
+        sharedWorld.roomFurniture,
+      );
+      if (!check.ok) {
+        pushToast('Expansion Limit Reached', check.error || 'Limit reached.', 'red');
+        return { ok: false, error: check.error };
+      }
+
+      const wallLen =
+        params.wall === 'north' || params.wall === 'south' ? sourceSpace.width : sourceSpace.depth;
+      const existingOnWall = sourceSpace.doors.filter((d) => d.wall === params.wall);
+      const maxOffset = Math.max(0, wallLen / 2 - 2.4);
+      const candidateOffsets = [0, -3.5, 3.5, -6.5, 6.5];
+      let chosenOffset = 0;
+      let foundSlot = false;
+      for (const cand of candidateOffsets) {
+        if (Math.abs(cand) > maxOffset && existingOnWall.length > 0) continue;
+        const clamped = Math.max(-maxOffset, Math.min(maxOffset, cand));
+        if (!existingOnWall.some((d) => Math.abs(d.offset - clamped) < 2.8)) {
+          chosenOffset = clamped;
+          foundSlot = true;
+          break;
+        }
+      }
+      if (!foundSlot) {
+        const err = `No clear door space remaining on the ${params.wall} wall. Choose another wall or remove a door.`;
+        pushToast('Wall Full', err, 'red');
+        return { ok: false, error: err };
+      }
+
+      const nextNum = bldg.spaces.length + 1;
+      const newSpaceId = `${bldg.id}-SP${nextNum}-${Date.now().toString(36).slice(-3).toUpperCase()}`;
+      const cleanName = params.roomName.trim() || `Room ${nextNum}`;
+      const returnWall = oppositeWall(params.wall);
+
+      const newSpaceSpawnX =
+        returnWall === 'west'
+          ? -check.width / 2 + 1.8
+          : returnWall === 'east'
+            ? check.width / 2 - 1.8
+            : 0;
+      const newSpaceSpawnZ =
+        returnWall === 'north'
+          ? -check.depth / 2 + 1.8
+          : returnWall === 'south'
+            ? check.depth / 2 - 1.8
+            : 0;
+
+      const backSpawnX =
+        params.wall === 'west'
+          ? -sourceSpace.width / 2 + 2.0
+          : params.wall === 'east'
+            ? sourceSpace.width / 2 - 2.0
+            : chosenOffset;
+      const backSpawnZ =
+        params.wall === 'north'
+          ? -sourceSpace.depth / 2 + 2.0
+          : params.wall === 'south'
+            ? sourceSpace.depth / 2 - 2.0
+            : chosenOffset;
+
+      const outDoor = {
+        id: `door_${sourceSpace.id}_to_${newSpaceId}`,
+        label: cleanName,
+        sublabel: `${check.width}m × ${check.depth}m · Cap ${check.defaultCapacity}`,
+        wall: params.wall,
+        offset: chosenOffset,
+        isDouble: check.width >= 12,
+        targetRoomId: newSpaceId,
+        spawnX: newSpaceSpawnX,
+        spawnZ: newSpaceSpawnZ,
+      };
+
+      const returnDoor = {
+        id: `door_${newSpaceId}_to_${sourceSpace.id}`,
+        label: `Back to ${sourceSpace.name}`,
+        sublabel: bldg.name,
+        wall: returnWall,
+        offset: 0,
+        isDouble: check.width >= 12,
+        targetRoomId: sourceSpace.id,
+        spawnX: backSpawnX,
+        spawnZ: backSpawnZ,
+      };
+
+      // Section 37: Never auto-adds interior walls/dividers!
+      const newSpace: BuildingSpaceRecord = {
+        id: newSpaceId,
+        name: cleanName,
+        isMainSpace: false,
+        presetId: params.presetId,
+        shape: params.shape,
+        width: check.width,
+        depth: check.depth,
+        capacity: check.defaultCapacity,
+        floorColor: sourceSpace.floorColor,
+        wallColor: sourceSpace.wallColor,
+        lightingMood: sourceSpace.lightingMood,
+        walls: [],
+        doors: [returnDoor],
+        commSettings: DEFAULT_ROOM_COMM_SETTINGS(),
+      };
+
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[params.buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          roomFurniture: {
+            ...prev.roomFurniture,
+            [newSpaceId]: [],
+          },
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [params.buildingId]: {
+              ...cur,
+              updatedAt: Date.now(),
+              spaces: [
+                ...cur.spaces.map((s) =>
+                  s.id === sourceSpace.id ? { ...s, doors: [...s.doors, outDoor] } : s,
+                ),
+                newSpace,
+              ],
+            },
+          },
+        };
+      });
+
+      pushToast(
+        'Connected Space Added',
+        `Added "${cleanName}" (${check.width}m × ${check.depth}m) via ${params.wall} wall door.`,
+        'pink',
+      );
+      return { ok: true, newSpaceId };
+    },
+    [pushToast, sessionId, sharedWorld.playerBuildings, sharedWorld.roomFurniture, updateSharedWorld],
+  );
+
+  const removeConnectedSpaceFromBuilding = useCallback(
+    (buildingId: string, spaceId: string) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || bldg.status === 'LIVE' || !hasBuildingPermission(bldg, sessionId, 'expansion')) {
+        return;
+      }
+      const target = bldg.spaces.find((s) => s.id === spaceId);
+      if (!target || target.isMainSpace) return;
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        const nextFurn = { ...prev.roomFurniture };
+        delete nextFurn[spaceId];
+        return {
+          ...prev,
+          roomFurniture: nextFurn,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              updatedAt: Date.now(),
+              spaces: cur.spaces
+                .filter((s) => s.id !== spaceId)
+                .map((s) => ({
+                  ...s,
+                  doors: s.doors.filter((d) => d.targetRoomId !== spaceId),
+                })),
+            },
+          },
+        };
+      });
+      pushToast('Room Removed', `Removed "${target.name}" and its connecting door.`, 'blue');
+    },
+    [pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const addWallOrColumnToSpace = useCallback(
+    (
+      buildingId: string,
+      spaceId: string,
+      segment: Omit<BuildingWallSegment, 'id'>,
+    ): boolean => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || bldg.status === 'LIVE' || !hasBuildingPermission(bldg, sessionId, 'structuralEditing')) {
+        pushToast('Cannot Edit Structure', 'Take the building offline and verify structural permissions.', 'red');
+        return false;
+      }
+      const stats = computeBuildingFootprintStats(bldg, sharedWorld.roomFurniture);
+      if (stats.wallsUsed >= stats.maxWallsAndColumns) {
+        pushToast(
+          'Structural Limit Reached',
+          `Max interior walls & columns (${stats.wallsUsed}/${stats.maxWallsAndColumns}) reached for this ${stats.mainPresetLabel} building. Remove a wall or column first.`,
+          'red',
+        );
+        return false;
+      }
+      const newSeg: BuildingWallSegment = {
+        ...segment,
+        id: `wall_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      };
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              updatedAt: Date.now(),
+              spaces: cur.spaces.map((s) =>
+                s.id === spaceId ? { ...s, walls: [...s.walls, newSeg] } : s,
+              ),
+            },
+          },
+        };
+      });
+      return true;
+    },
+    [pushToast, sessionId, sharedWorld.playerBuildings, sharedWorld.roomFurniture, updateSharedWorld],
+  );
+
+  const removeWallFromSpace = useCallback(
+    (buildingId: string, spaceId: string, wallId: string) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || bldg.status === 'LIVE' || !hasBuildingPermission(bldg, sessionId, 'structuralEditing')) {
+        return;
+      }
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              updatedAt: Date.now(),
+              spaces: cur.spaces.map((s) =>
+                s.id === spaceId ? { ...s, walls: s.walls.filter((w) => w.id !== wallId) } : s,
+              ),
+            },
+          },
+        };
+      });
+    },
+    [sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const updateSpaceStyle = useCallback(
+    (
+      buildingId: string,
+      spaceId: string,
+      patch: Partial<Pick<BuildingSpaceRecord, 'name' | 'floorColor' | 'wallColor' | 'lightingMood'>>,
+    ) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || bldg.status === 'LIVE' || !hasBuildingPermission(bldg, sessionId, 'structuralEditing')) {
+        return;
+      }
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              updatedAt: Date.now(),
+              spaces: cur.spaces.map((s) => (s.id === spaceId ? { ...s, ...patch } : s)),
+            },
+          },
+        };
+      });
+    },
+    [sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const updateSpaceCapacity = useCallback(
+    (buildingId: string, spaceId: string, capacity: number) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || !hasBuildingPermission(bldg, sessionId, 'capacityManagement')) {
+        pushToast('Permission Denied', 'You do not have capacity management rights.', 'red');
+        return;
+      }
+      const clamped = Math.max(1, Math.min(200, Math.round(capacity)));
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              updatedAt: Date.now(),
+              spaces: cur.spaces.map((s) => (s.id === spaceId ? { ...s, capacity: clamped } : s)),
+            },
+          },
+        };
+      });
+      pushToast('Capacity Updated', `Room capacity set to ${clamped}. Current occupants remain inside.`, 'blue');
+    },
+    [pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const updateSpaceCommSettings = useCallback(
+    (
+      buildingId: string,
+      spaceId: string,
+      patch: {
+        voiceMode?: RoomVoiceMode;
+        textMode?: RoomTextMode;
+        toggleApprovedSpeaker?: { userId: string; displayName: string };
+        toggleApprovedTexter?: { userId: string; displayName: string };
+        toggleMutedVoice?: { userId: string; displayName: string };
+        toggleMutedText?: { userId: string; displayName: string };
+      },
+    ) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || !canManageBuildingComm(bldg, sessionId)) {
+        pushToast('Permission Denied', 'You do not have communication management rights.', 'red');
+        return;
+      }
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        let logs = cur.moderationLogs;
+        const nextSpaces = cur.spaces.map((sp) => {
+          if (sp.id !== spaceId) return sp;
+          const nextComm = { ...sp.commSettings };
+          if (patch.voiceMode) {
+            nextComm.voiceMode = patch.voiceMode;
+            logs = appendModLog(cur, spaceId, 'room', sp.name, `Voice mode → ${patch.voiceMode}`, false);
+          }
+          if (patch.textMode) {
+            nextComm.textMode = patch.textMode;
+            logs = appendModLog(cur, spaceId, 'room', sp.name, `Text mode → ${patch.textMode}`, false);
+          }
+          if (patch.toggleApprovedSpeaker) {
+            const { userId, displayName } = patch.toggleApprovedSpeaker;
+            const exists = nextComm.approvedSpeakers.includes(userId);
+            nextComm.approvedSpeakers = exists
+              ? nextComm.approvedSpeakers.filter((id) => id !== userId)
+              : [...nextComm.approvedSpeakers, userId];
+            logs = appendModLog(
+              cur,
+              spaceId,
+              userId,
+              displayName,
+              exists ? 'Revoked permanent speaker' : 'Approved permanent speaker',
+              false,
+            );
+          }
+          if (patch.toggleApprovedTexter) {
+            const { userId, displayName } = patch.toggleApprovedTexter;
+            const exists = nextComm.approvedTexters.includes(userId);
+            nextComm.approvedTexters = exists
+              ? nextComm.approvedTexters.filter((id) => id !== userId)
+              : [...nextComm.approvedTexters, userId];
+            logs = appendModLog(
+              cur,
+              spaceId,
+              userId,
+              displayName,
+              exists ? 'Revoked approved texter' : 'Approved text chat',
+              false,
+            );
+          }
+          if (patch.toggleMutedVoice) {
+            const { userId, displayName } = patch.toggleMutedVoice;
+            const exists = nextComm.mutedVoiceUsers.includes(userId);
+            nextComm.mutedVoiceUsers = exists
+              ? nextComm.mutedVoiceUsers.filter((id) => id !== userId)
+              : [...nextComm.mutedVoiceUsers, userId];
+            logs = appendModLog(
+              cur,
+              spaceId,
+              userId,
+              displayName,
+              exists ? 'Unmuted voice' : 'Muted voice in room',
+              false,
+            );
+          }
+          if (patch.toggleMutedText) {
+            const { userId, displayName } = patch.toggleMutedText;
+            const exists = nextComm.mutedTextUsers.includes(userId);
+            nextComm.mutedTextUsers = exists
+              ? nextComm.mutedTextUsers.filter((id) => id !== userId)
+              : [...nextComm.mutedTextUsers, userId];
+            logs = appendModLog(
+              cur,
+              spaceId,
+              userId,
+              displayName,
+              exists ? 'Unmuted text' : 'Muted text in room',
+              false,
+            );
+          }
+          return { ...sp, commSettings: nextComm };
+        });
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: { ...cur, spaces: nextSpaces, moderationLogs: logs, updatedAt: Date.now() },
+          },
+        };
+      });
+    },
+    [appendModLog, pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const requestToSpeakInRoom = useCallback(
+    (buildingId: string, spaceId: string) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg) return;
+      const sp = bldg.spaces.find((s) => s.id === spaceId);
+      if (!sp) return;
+      if (sp.commSettings.speakingRequests.some((r) => r.userId === sessionId)) {
+        pushToast('Request Pending', 'Your request to speak is already waiting for the host.', 'blue');
+        return;
+      }
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              spaces: cur.spaces.map((s) =>
+                s.id === spaceId
+                  ? {
+                      ...s,
+                      commSettings: {
+                        ...s.commSettings,
+                        speakingRequests: [
+                          ...s.commSettings.speakingRequests,
+                          {
+                            id: `sreq_${Date.now()}`,
+                            userId: sessionId,
+                            displayName: profile.loadout.displayName,
+                            spaceId,
+                            createdAt: Date.now(),
+                          },
+                        ],
+                      },
+                    }
+                  : s,
+              ),
+            },
+          },
+        };
+      });
+      pushToast('Request Sent', 'Requested temporary speaking right from the room host.', 'pink');
+    },
+    [profile.loadout.displayName, pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const grantTempSpeakingRight = useCallback(
+    (
+      buildingId: string,
+      spaceId: string,
+      targetUserId: string,
+      targetDisplayName: string,
+      durationMinutes: number | null, // 1, 5, 10, 15, 30, or null = until revoked
+    ) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || !canManageBuildingComm(bldg, sessionId)) return;
+      const now = Date.now();
+      const expiresAt = durationMinutes === null ? null : now + durationMinutes * 60_000;
+      const label =
+        durationMinutes === null
+          ? 'Granted speaking right (until revoked)'
+          : `Granted temporary speaking (${durationMinutes} min)`;
+
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        const logs = appendModLog(cur, spaceId, targetUserId, targetDisplayName, label, true);
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              moderationLogs: logs,
+              spaces: cur.spaces.map((s) =>
+                s.id === spaceId
+                  ? {
+                      ...s,
+                      commSettings: {
+                        ...s.commSettings,
+                        speakingRequests: s.commSettings.speakingRequests.filter(
+                          (r) => r.userId !== targetUserId,
+                        ),
+                        tempSpeakingGrants: [
+                          ...s.commSettings.tempSpeakingGrants.filter(
+                            (g) => g.userId !== targetUserId,
+                          ),
+                          {
+                            userId: targetUserId,
+                            displayName: targetDisplayName,
+                            spaceId,
+                            grantedBy: profile.loadout.displayName,
+                            grantedAt: now,
+                            expiresAt,
+                          },
+                        ],
+                      },
+                    }
+                  : s,
+              ),
+            },
+          },
+        };
+      });
+      pushToast('Speaking Granted', `${targetDisplayName}: ${label}.`, 'blue');
+    },
+    [appendModLog, profile.loadout.displayName, pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const revokeTempSpeakingRight = useCallback(
+    (buildingId: string, spaceId: string, targetUserId: string, targetDisplayName: string) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || !canManageBuildingComm(bldg, sessionId)) return;
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        const logs = appendModLog(
+          cur,
+          spaceId,
+          targetUserId,
+          targetDisplayName,
+          'Revoked temporary speaking right',
+          true,
+        );
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              moderationLogs: logs,
+              spaces: cur.spaces.map((s) =>
+                s.id === spaceId
+                  ? {
+                      ...s,
+                      commSettings: {
+                        ...s.commSettings,
+                        tempSpeakingGrants: s.commSettings.tempSpeakingGrants.filter(
+                          (g) => g.userId !== targetUserId,
+                        ),
+                        speakingRequests: s.commSettings.speakingRequests.filter(
+                          (r) => r.userId !== targetUserId,
+                        ),
+                      },
+                    }
+                  : s,
+              ),
+            },
+          },
+        };
+      });
+    },
+    [appendModLog, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const sendRoomAnnouncement = useCallback(
+    (roomId: string, text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      const now = Date.now();
+      const msg: RoomChatMessage = {
+        id: `ann_${now}_${Math.random().toString(36).slice(2, 5)}`,
+        roomId,
+        channel: 'room',
+        senderId: sessionId,
+        senderName: `${profile.loadout.displayName} (Host)`,
+        senderVerified: true,
+        text: clean,
+        timestamp: now,
+        system: true,
+      };
+      setRoomMessages((prev) => [...prev.slice(-80), msg]);
+      channelRef.current?.postMessage({ type: 'room_chat', payload: msg });
+    },
+    [profile.loadout.displayName, sessionId],
+  );
+
+  const inviteOrUpdateBuildingMember = useCallback(
+    (
+      buildingId: string,
+      member: { userId: string; displayName: string; handle: string; role: BuildingRole },
+    ) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || !hasBuildingPermission(bldg, sessionId, 'memberManagement')) {
+        pushToast('Permission Denied', 'You do not have permission to manage members.', 'red');
+        return;
+      }
+      if (member.role === 'owner') return;
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        const exists = cur.members.some((m) => m.userId === member.userId);
+        const nextMembers = exists
+          ? cur.members.map((m) =>
+              m.userId === member.userId ? { ...m, role: member.role } : m,
+            )
+          : [
+              ...cur.members,
+              {
+                userId: member.userId,
+                displayName: member.displayName,
+                handle: member.handle,
+                role: member.role,
+                addedAt: Date.now(),
+              },
+            ];
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              members: nextMembers,
+              accessRequests: cur.accessRequests.map((r) =>
+                r.userId === member.userId ? { ...r, status: 'approved' } : r,
+              ),
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+      pushToast('Role Updated', `${member.displayName} is now ${member.role}.`, 'blue');
+    },
+    [pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const removeBuildingMember = useCallback(
+    (buildingId: string, userId: string) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || userId === bldg.ownerId || !hasBuildingPermission(bldg, sessionId, 'memberManagement')) {
+        return;
+      }
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              members: cur.members.filter((m) => m.userId !== userId),
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+    },
+    [sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const toggleBuildingMemberPermission = useCallback(
+    (buildingId: string, userId: string, perm: BuildingPermissionKey) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || userId === bldg.ownerId || !hasBuildingPermission(bldg, sessionId, 'memberManagement')) {
+        return;
+      }
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              members: cur.members.map((m) => {
+                if (m.userId !== userId) return m;
+                const currentVal = hasBuildingPermission(cur, userId, perm);
+                return {
+                  ...m,
+                  overrides: {
+                    ...(m.overrides || {}),
+                    [perm]: !currentVal,
+                  },
+                };
+              }),
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+    },
+    [sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const toggleBuildingCommModerator = useCallback(
+    (buildingId: string, userId: string) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || userId === bldg.ownerId || !hasBuildingPermission(bldg, sessionId, 'communicationManagement')) {
+        return;
+      }
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              members: cur.members.map((m) =>
+                m.userId === userId ? { ...m, isCommModerator: !m.isCommModerator } : m,
+              ),
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+    },
+    [sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const requestPrivateBuildingAccess = useCallback(
+    (buildingId: string) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg) return;
+      if (bldg.accessRequests.some((r) => r.userId === sessionId && r.status === 'pending')) {
+        pushToast('Already Requested', 'Your access request is already pending review.', 'blue');
+        return;
+      }
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              accessRequests: [
+                {
+                  id: `areq_${Date.now()}`,
+                  userId: sessionId,
+                  displayName: profile.loadout.displayName,
+                  handle: profile.loadout.handle,
+                  status: 'pending',
+                  createdAt: Date.now(),
+                },
+                ...cur.accessRequests,
+              ],
+            },
+          },
+        };
+      });
+      pushToast('Access Requested', `Requested entry to ${bldg.name}.`, 'pink');
+    },
+    [profile.loadout.displayName, profile.loadout.handle, pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const respondBuildingAccessRequest = useCallback(
+    (buildingId: string, requestId: string, approve: boolean) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || !hasBuildingPermission(bldg, sessionId, 'memberManagement')) return;
+      const req = bldg.accessRequests.find((r) => r.id === requestId);
+      if (!req) return;
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        const alreadyMember = cur.members.some((m) => m.userId === req.userId);
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              accessRequests: cur.accessRequests.map((r) =>
+                r.id === requestId ? { ...r, status: approve ? 'approved' : 'declined' } : r,
+              ),
+              members:
+                approve && !alreadyMember
+                  ? [
+                      ...cur.members,
+                      {
+                        userId: req.userId,
+                        displayName: req.displayName,
+                        handle: req.handle,
+                        role: 'member',
+                        addedAt: Date.now(),
+                      },
+                    ]
+                  : cur.members,
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+    },
+    [sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const transferBuildingOwnership = useCallback(
+    (buildingId: string, newOwnerId: string) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || bldg.ownerId !== sessionId) return;
+      const target = bldg.members.find((m) => m.userId === newOwnerId);
+      if (!target) return;
+      updateSharedWorld((prev) => {
+        const cur = prev.playerBuildings[buildingId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          playerBuildings: {
+            ...prev.playerBuildings,
+            [buildingId]: {
+              ...cur,
+              ownerId: target.userId,
+              ownerName: target.displayName,
+              ownerHandle: target.handle,
+              members: cur.members.map((m) => {
+                if (m.userId === target.userId) return { ...m, role: 'owner', isCommModerator: true };
+                if (m.userId === sessionId) return { ...m, role: 'co-owner' };
+                return m;
+              }),
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+      pushToast('Ownership Transferred', `${target.displayName} is now the owner of ${bldg.name}.`, 'pink');
+    },
+    [pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const deletePlayerBuilding = useCallback(
+    (buildingId: string) => {
+      const bldg = sharedWorld.playerBuildings[buildingId];
+      if (!bldg || bldg.ownerId !== sessionId) return;
+      channelRef.current?.postMessage({
+        type: 'building_evacuate',
+        payload: {
+          buildingId,
+          buildingName: bldg.name,
+          actorId: sessionId,
+          reason: `${bldg.name} was deleted by its owner.`,
+        },
+      });
+      updateSharedWorld((prev) => {
+        const nextBuildings = { ...prev.playerBuildings };
+        const nextFurn = { ...prev.roomFurniture };
+        const cur = nextBuildings[buildingId];
+        if (cur) {
+          for (const sp of cur.spaces) {
+            delete nextFurn[sp.id];
+          }
+          delete nextBuildings[buildingId];
+        }
+        return {
+          ...prev,
+          roomFurniture: nextFurn,
+          playerBuildings: nextBuildings,
+        };
+      });
+      pushToast('Building Deleted', `"${bldg.name}" was permanently deleted.`, 'red');
+    },
+    [pushToast, sessionId, sharedWorld.playerBuildings, updateSharedWorld],
+  );
+
+  const clearEvacuationSignal = useCallback(() => setEvacuationSignal(null), []);
+
+  // Active player-building & room communication rights for the currentRoomId
+  const activePlayerBuilding = useMemo(() => {
+    if (!currentRoomId.startsWith('BLDG-')) return null;
+    return (
+      Object.values(sharedWorld.playerBuildings).find((b) =>
+        b.spaces.some((s) => s.id === currentRoomId),
+      ) || null
+    );
+  }, [currentRoomId, sharedWorld.playerBuildings]);
+
+  const activeBuildingSpace = useMemo(() => {
+    if (!activePlayerBuilding) return null;
+    return activePlayerBuilding.spaces.find((s) => s.id === currentRoomId) || null;
+  }, [activePlayerBuilding, currentRoomId]);
+
+  const activeRoomCommRights = useMemo(() => {
+    if (!activePlayerBuilding || !activeBuildingSpace) {
+      return {
+        canSpeak: true,
+        canListen: true,
+        canSendText: true,
+        voiceReason: undefined,
+        textReason: undefined,
+        activeTempGrant: null,
+        hasPendingSpeakRequest: false,
+        isCommMod: false,
+        canRequestToSpeak: false,
+      };
+    }
+    return evaluateRoomCommunicationRights(activePlayerBuilding, activeBuildingSpace, sessionId);
+  }, [activeBuildingSpace, activePlayerBuilding, sessionId]);
+
   return {
     sessionId,
     authSession,
@@ -2527,6 +4118,10 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     loadout: profile.loadout,
     bio: profile.bio,
     progression: profile.progression,
+    survivalMeters: profile.survivalMeters || DEFAULT_SURVIVAL_METERS(),
+    incomingGiftOffers,
+    evacuationSignal,
+    clearEvacuationSignal,
     assignedLoftId: profile.assignedLoftId,
     savedRoomTemplate: profile.savedRoomTemplate,
     savedOutfits: profile.savedOutfits,
@@ -2546,6 +4141,10 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     roomPermissions: sharedWorld.roomPermissions,
     roomFurniture: sharedWorld.roomFurniture,
     elevatorFloorMap: sharedWorld.elevatorFloorMap,
+    playerBuildings: sharedWorld.playerBuildings,
+    activePlayerBuilding,
+    activeBuildingSpace,
+    activeRoomCommRights,
     elevatorTransit,
     claimedLoftsSet,
     occupiedRoomsCount,
@@ -2568,6 +4167,7 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     signOut,
     requestAccountDeletion,
     getRoomOccupancy,
+    getBuildingOccupancy,
     canEnterRoom,
     ensureAssignedLoft,
     resolveEntryLocation,
@@ -2588,11 +4188,13 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     canPlaceFurnitureInRoom,
     buyFurnitureItem,
     giveFurnitureItem,
+    respondToGiftOffer,
     useConsumableItem,
     placeFurnitureInRoom,
     moveFurnitureInRoom,
     rotatePlacedFurniture,
     recolorPlacedFurniture,
+    resizePlacedFurniture,
     duplicatePlacedFurniture,
     applyRoomTemplate,
     removePlacedFurniture,
@@ -2611,5 +4213,32 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     submitReport,
     markNotificationRead,
     markAllNotificationsRead,
+    createBuilding,
+    saveBuildingDraft,
+    restoreBuildingVersion,
+    publishBuildingLive,
+    takeBuildingOfflineForEditing,
+    setBuildingVisibility,
+    updateBuildingMeta,
+    recordBuildingVisit,
+    addConnectedSpaceToBuilding,
+    removeConnectedSpaceFromBuilding,
+    addWallOrColumnToSpace,
+    removeWallFromSpace,
+    updateSpaceStyle,
+    updateSpaceCapacity,
+    updateSpaceCommSettings,
+    requestToSpeakInRoom,
+    grantTempSpeakingRight,
+    revokeTempSpeakingRight,
+    sendRoomAnnouncement,
+    inviteOrUpdateBuildingMember,
+    removeBuildingMember,
+    toggleBuildingMemberPermission,
+    toggleBuildingCommModerator,
+    requestPrivateBuildingAccess,
+    respondBuildingAccessRequest,
+    transferBuildingOwnership,
+    deletePlayerBuilding,
   };
 }

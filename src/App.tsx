@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, CheckCircle2, Coins, Menu } from 'lucide-react';
+import { Bell, CheckCircle2, Coins, DoorOpen, Edit3, Menu, Settings2 } from 'lucide-react';
 import {
   AppScreen,
   AvatarEmoteId,
@@ -7,29 +7,37 @@ import {
   ContextualInteraction,
   IsoZoomPreset,
   PeerAvatarState,
+  PlayerBuildingRecord,
   SocialSubView,
   VoiceRangeMode,
   formatOccupancy00,
 } from './data/friendrTypes';
+import { hasBuildingPermission } from './data/buildingEngine';
 import { FURNITURE_BY_ID } from './data/furnitureCatalog';
 import { ELEVATORS, FloorId } from './data/promenadeSpec';
 import { RoomPortal, getRoomShell } from './data/roomShells';
 import { useFriendrWorld } from './state/useFriendrWorld';
 import { AuthViews } from './components/AuthViews';
 import { BuildModeBar } from './components/BuildModeBar';
+import { BuildingManagementModal } from './components/BuildingManagementModal';
 import { ChatHud } from './components/ChatHud';
 import { ContextualInteractionMenu } from './components/ContextualInteractionMenu';
 import { ControlDock } from './components/ControlDock';
+import { CreateBuildingWizard } from './components/CreateBuildingWizard';
+import { DeparturePortalModal, DepartureTab } from './components/DeparturePortalModal';
 import { ElevatorPanel } from './components/ElevatorPanel';
 import { EmoteMenu } from './components/EmoteMenu';
 import { FriendrMenuDrawer, MenuTab } from './components/FriendrMenuDrawer';
 import { GameLoadingScreen } from './components/GameLoadingScreen';
+import { GiftOfferBanner } from './components/GiftOfferBanner';
 import { InventoryHotbar, buildHotbarSlots } from './components/InventoryHotbar';
 import { IsoRoomViewport } from './components/IsoRoomViewport';
 import { PlayerInspectCard } from './components/PlayerInspectCard';
 import { RoomInfoModal } from './components/RoomInfoModal';
 import { SettingsPanel } from './components/SettingsPanel';
 import { SocialDashboardApp } from './components/SocialDashboardApp';
+import { SurvivalMetersHud, hasAnyVisibleSurvivalMeter } from './components/SurvivalMetersHud';
+import { UniversalBuildingEditor } from './components/UniversalBuildingEditor';
 import { WardrobeModal } from './components/WardrobeModal';
 
 export default function App() {
@@ -75,6 +83,7 @@ export default function App() {
 
   const [isTalking, setIsTalking] = useState<boolean>(false);
   const [selfMuted, setSelfMuted] = useState<boolean>(false);
+  const [listenMuted, setListenMuted] = useState<boolean>(false);
   const [voiceRange, setVoiceRange] = useState<VoiceRangeMode>(
     world.settings.voice.defaultRange || 'normal',
   );
@@ -89,6 +98,11 @@ export default function App() {
   const [selectedFurnitureId, setSelectedFurnitureId] = useState<string | null>(null);
   const [selectedHotbarSlot, setSelectedHotbarSlot] = useState<number | null>(null);
   const [openHotbarPopupSlot, setOpenHotbarPopupSlot] = useState<number | null>(null);
+  const [showDepartureModal, setShowDepartureModal] = useState<boolean>(false);
+  const [departureInitialTab, setDepartureInitialTab] = useState<DepartureTab>('public');
+  const [showCreateBuildingWizard, setShowCreateBuildingWizard] = useState<boolean>(false);
+  const [buildingEditorOpen, setBuildingEditorOpen] = useState<boolean>(false);
+  const [managingBuildingId, setManagingBuildingId] = useState<string | null>(null);
   const [sitTarget, setSitTarget] = useState<{
     x: number;
     z: number;
@@ -101,12 +115,13 @@ export default function App() {
   const localPosRef = useRef<{ x: number; z: number }>({ x: 0, z: -30 });
 
   const isoRoom = useMemo(
-    () => getRoomShell(isoRoomId, world.elevatorFloorMap),
-    [isoRoomId, world.elevatorFloorMap],
+    () => getRoomShell(isoRoomId, world.elevatorFloorMap, world.playerBuildings),
+    [isoRoomId, world.elevatorFloorMap, world.playerBuildings],
   );
   const currentRoomOccupancy = world.getRoomOccupancy(isoRoomId);
   const placedInCurrentRoom = world.roomFurniture[isoRoomId] || [];
   const canDecorateCurrentRoom = world.canPlaceFurnitureInRoom(isoRoomId);
+  const hasVisibleMeters = hasAnyVisibleSurvivalMeter(world.survivalMeters);
   const currentElevatorSpec = useMemo(
     () =>
       isoRoom.kind === 'elevator'
@@ -135,6 +150,14 @@ export default function App() {
   }, []);
 
   const startTalking = useCallback(async () => {
+    if (!world.activeRoomCommRights.canSpeak) {
+      world.pushToast(
+        'Speaking Restricted',
+        world.activeRoomCommRights.voiceReason || 'Speaking is restricted in this room.',
+        'pink',
+      );
+      return;
+    }
     if (selfMuted) {
       world.pushToast('Microphone Muted', 'Unmute yourself in Voice HUD to speak.', 'pink');
       return;
@@ -172,6 +195,13 @@ export default function App() {
 
   useEffect(() => () => stopTalking(), [stopTalking]);
 
+  // Immediately stop mic if room host revokes or temporary speaking right expires
+  useEffect(() => {
+    if (isTalking && !world.activeRoomCommRights.canSpeak) {
+      stopTalking();
+    }
+  }, [isTalking, stopTalking, world.activeRoomCommRights.canSpeak]);
+
   const enterIsoRoom = useCallback(
     (targetRoomId: string, spawnX: number, spawnZ: number) => {
       const check = world.canEnterRoom(targetRoomId);
@@ -194,8 +224,55 @@ export default function App() {
       world.updateLocalEmote(null, 0);
       setSitTarget(null);
       setShowRoomInfo(false);
+      if (!targetRoomId.startsWith('BLDG-')) {
+        setBuildingEditorOpen(false);
+      }
     },
     [world],
+  );
+
+  // Safe evacuation back to Main Lobby (L1) when an owner takes a LIVE building offline or deletes it
+  useEffect(() => {
+    const sig = world.evacuationSignal;
+    if (!sig) return;
+    if (world.activePlayerBuilding && world.activePlayerBuilding.id === sig.buildingId) {
+      setBuildingEditorOpen(false);
+      setDecorateMode(false);
+      setIsoRoomId('L1');
+      setIsoSpawn({ x: 0, z: -32, nonce: Date.now() + Math.random() });
+      world.savePlayerLocation('L1', 0, -32);
+      world.pushToast('Returned to Main Lobby', sig.reason, 'blue');
+    }
+    world.clearEvacuationSignal();
+  }, [world]);
+
+  const handleVisitPlayerBuilding = useCallback(
+    (building: PlayerBuildingRecord) => {
+      const mainSpace = building.spaces[0];
+      if (!mainSpace) return;
+      const check = world.canEnterRoom(mainSpace.id);
+      if (!check.allowed) {
+        world.pushToast('Cannot Enter Building', check.reason || 'Access restricted.', 'red');
+        return;
+      }
+      world.recordBuildingVisit(building.id);
+      enterIsoRoom(mainSpace.id, 0, Math.max(-mainSpace.depth / 2 + 2.2, mainSpace.depth / 2 - 2.6));
+    },
+    [enterIsoRoom, world],
+  );
+
+  const handleEditPlayerBuilding = useCallback(
+    (building: PlayerBuildingRecord, forceOfflineFirst: boolean) => {
+      if (forceOfflineFirst && building.status === 'LIVE') {
+        const ok = world.takeBuildingOfflineForEditing(building.id, 'BUILDING');
+        if (!ok) return;
+      }
+      const mainSpace = building.spaces[0];
+      if (!mainSpace) return;
+      enterIsoRoom(mainSpace.id, 0, 0);
+      setBuildingEditorOpen(true);
+    },
+    [enterIsoRoom, world],
   );
 
   const handleCallElevator = useCallback(
@@ -425,7 +502,10 @@ export default function App() {
         setMenuOpen((o) => !o);
       } else if (key === 'e') {
         if (nearbyIsoPortal) {
-          if (!nearbyIsoPortal.isElevator) {
+          if (nearbyIsoPortal.isDepartureGateway) {
+            setDepartureInitialTab('public');
+            setShowDepartureModal(true);
+          } else if (!nearbyIsoPortal.isElevator) {
             setWalkTargetPortal({ portal: nearbyIsoPortal, nonce: Date.now() });
           } else {
             handleEnterIsoPortal(nearbyIsoPortal);
@@ -470,6 +550,10 @@ export default function App() {
         }
       } else if (e.key === 'Escape') {
         if (openHotbarPopupSlot !== null) setOpenHotbarPopupSlot(null);
+        else if (showCreateBuildingWizard) setShowCreateBuildingWizard(false);
+        else if (managingBuildingId) setManagingBuildingId(null);
+        else if (showDepartureModal) setShowDepartureModal(false);
+        else if (buildingEditorOpen) setBuildingEditorOpen(false);
         else if (emoteMenuPos) setEmoteMenuPos(null);
         else if (contextualInteraction) setContextualInteraction(null);
         else if (movingInstanceId) setMovingInstanceId(null);
@@ -803,6 +887,11 @@ export default function App() {
             setMovingInstanceId(null);
           }}
           onSelectPlacedFurniture={(instanceId) => setSelectedFurnitureId(instanceId)}
+          survivalMeters={world.survivalMeters}
+          onOpenDepartureMenu={() => {
+            setDepartureInitialTab('public');
+            setShowDepartureModal(true);
+          }}
         />
       </main>
 
@@ -900,6 +989,70 @@ export default function App() {
         </button>
       </div>
 
+      {/* In-Building Quick Controls Bar (Player-Created Buildings) */}
+      {world.activePlayerBuilding && world.activeBuildingSpace && (
+        <div className="fixed top-16 left-3 z-20 flex flex-wrap items-center gap-1.5 p-1 bg-[#FFFFFF]/[0.96] border border-[#181A1F]/12 rounded-xl shadow-sm">
+          <span
+            className={`px-2 py-1 rounded-lg text-[10px] font-bold uppercase ${
+              world.activePlayerBuilding.status === 'LIVE'
+                ? 'bg-emerald-500/15 text-emerald-700'
+                : 'bg-amber-500/15 text-amber-800'
+            }`}
+          >
+            {world.activePlayerBuilding.status}
+          </span>
+
+          {(hasBuildingPermission(world.activePlayerBuilding, world.sessionId, 'structuralEditing') ||
+            hasBuildingPermission(world.activePlayerBuilding, world.sessionId, 'furnitureEditing')) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (world.activePlayerBuilding?.status === 'LIVE') {
+                  setManagingBuildingId(world.activePlayerBuilding.id);
+                  world.pushToast(
+                    'Take Offline to Edit',
+                    'Take the building offline in Overview before modifying walls or furniture.',
+                    'blue',
+                  );
+                } else {
+                  setBuildingEditorOpen((o) => !o);
+                }
+              }}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
+                buildingEditorOpen
+                  ? 'bg-[#181A1F] text-white'
+                  : 'bg-[#FAF9F7] text-[#181A1F] hover:bg-[#EFECE6]'
+              }`}
+            >
+              <Edit3 className="w-3 h-3" />
+              {buildingEditorOpen ? 'Hide Editor' : 'Edit Building'}
+            </button>
+          )}
+
+          {(hasBuildingPermission(world.activePlayerBuilding, world.sessionId, 'buildingSettings') ||
+            hasBuildingPermission(world.activePlayerBuilding, world.sessionId, 'memberManagement') ||
+            hasBuildingPermission(world.activePlayerBuilding, world.sessionId, 'communicationManagement')) && (
+            <button
+              type="button"
+              onClick={() => setManagingBuildingId(world.activePlayerBuilding!.id)}
+              className="px-2.5 py-1 rounded-lg bg-[#FAF9F7] hover:bg-[#EFECE6] text-[#181A1F] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <Settings2 className="w-3 h-3" />
+              Manage
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => enterIsoRoom('L1', 0, -32)}
+            className="px-2.5 py-1 rounded-lg bg-[#FFF3F8] hover:bg-[#FFE5EF] text-[#B63D69] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+          >
+            <DoorOpen className="w-3 h-3" />
+            Main Lobby
+          </button>
+        </div>
+      )}
+
       {/* VIEW 19: Dedicated Build Mode Bar */}
       {decorateMode && (
         <BuildModeBar
@@ -930,6 +1083,7 @@ export default function App() {
           }}
           onRotateSelected={(instId) => world.rotatePlacedFurniture(isoRoomId, instId)}
           onRecolorSelected={(instId, hex) => world.recolorPlacedFurniture(isoRoomId, instId, hex)}
+          onResizeSelected={(instId, scale) => world.resizePlacedFurniture(isoRoomId, instId, scale)}
           onDuplicateSelected={(instId) => {
             const nextId = world.duplicatePlacedFurniture(isoRoomId, instId);
             if (nextId) setSelectedFurnitureId(nextId);
@@ -949,6 +1103,68 @@ export default function App() {
             setDecorateMode(false);
             world.pushToast('Room Layout Saved', `Saved customization in ${isoRoom.title}.`, 'pink');
           }}
+        />
+      )}
+
+      {/* Universal Player Building Editor (Walls, Doors, Connected Spaces, Versions, GO LIVE) */}
+      {buildingEditorOpen && world.activePlayerBuilding && world.activeBuildingSpace && !decorateMode && (
+        <UniversalBuildingEditor
+          open={buildingEditorOpen}
+          sessionId={world.sessionId}
+          building={world.activePlayerBuilding}
+          activeSpace={world.activeBuildingSpace}
+          avatarCoords={localPosRef.current}
+          roomFurniture={world.roomFurniture}
+          decorateMode={decorateMode}
+          onToggleDecorateMode={() => setDecorateMode((d) => !d)}
+          onAddWallOrColumn={(seg) =>
+            world.addWallOrColumnToSpace(
+              world.activePlayerBuilding!.id,
+              world.activeBuildingSpace!.id,
+              seg,
+            )
+          }
+          onRemoveWall={(wallId) =>
+            world.removeWallFromSpace(
+              world.activePlayerBuilding!.id,
+              world.activeBuildingSpace!.id,
+              wallId,
+            )
+          }
+          onUpdateSpaceStyle={(patch) =>
+            world.updateSpaceStyle(
+              world.activePlayerBuilding!.id,
+              world.activeBuildingSpace!.id,
+              patch,
+            )
+          }
+          onAddConnectedSpace={(params) =>
+            world.addConnectedSpaceToBuilding({
+              buildingId: world.activePlayerBuilding!.id,
+              sourceSpaceId: world.activeBuildingSpace!.id,
+              ...params,
+            })
+          }
+          onRemoveConnectedSpace={(spaceId) => {
+            const bldg = world.activePlayerBuilding!;
+            if (spaceId === isoRoomId && bldg.spaces[0]) {
+              enterIsoRoom(bldg.spaces[0].id, 0, 0);
+            }
+            world.removeConnectedSpaceFromBuilding(bldg.id, spaceId);
+          }}
+          onJumpToSpace={(spaceId) => enterIsoRoom(spaceId, 0, 0)}
+          onSaveDraft={() => world.saveBuildingDraft(world.activePlayerBuilding!.id)}
+          onRestoreVersion={(verId) =>
+            world.restoreBuildingVersion(world.activePlayerBuilding!.id, verId)
+          }
+          onPublishLive={() => {
+            const ok = world.publishBuildingLive(world.activePlayerBuilding!.id);
+            if (ok) {
+              setBuildingEditorOpen(false);
+              setDecorateMode(false);
+            }
+          }}
+          onClose={() => setBuildingEditorOpen(false)}
         />
       )}
 
@@ -1089,6 +1305,15 @@ export default function App() {
         </div>
       )}
 
+      {/* Incoming Gift Acceptance Banner */}
+      <GiftOfferBanner
+        offers={world.incomingGiftOffers}
+        onRespond={world.respondToGiftOffer}
+      />
+
+      {/* Survival Meters (Hunger / Thirst / Intoxication + 70+ Edge Blur) */}
+      <SurvivalMetersHud meters={world.survivalMeters} />
+
       {/* VIEW 22 & 23: Minimal Chat & Proximity Voice HUD (Bottom-Left) */}
       <ChatHud
         roomTitle={isoRoom.title}
@@ -1099,10 +1324,23 @@ export default function App() {
         focusNonce={chatFocusNonce}
         isTalking={isTalking}
         selfMuted={selfMuted}
+        listenMuted={listenMuted}
         voiceRange={voiceRange}
         micLevel={micLevel}
+        roomCommRights={world.activeRoomCommRights}
+        hasVisibleMeters={hasVisibleMeters}
         onToggleChat={() => setChatOpen((o) => !o)}
-        onSendChat={(text, channel) => world.sendRoomChat(isoRoomId, text, channel)}
+        onSendChat={(text, channel) => {
+          if (!world.activeRoomCommRights.canSendText) {
+            world.pushToast(
+              'Text Restricted',
+              world.activeRoomCommRights.textReason || 'Text chat is restricted in this room.',
+              'pink',
+            );
+            return;
+          }
+          world.sendRoomChat(isoRoomId, text, channel);
+        }}
         onStartTalking={startTalking}
         onStopTalking={stopTalking}
         onToggleSelfMute={() => {
@@ -1111,6 +1349,16 @@ export default function App() {
             return !m;
           });
         }}
+        onToggleListenMute={() => setListenMuted((l) => !l)}
+        onRequestToSpeak={
+          world.activePlayerBuilding && world.activeBuildingSpace
+            ? () =>
+                world.requestToSpeakInRoom(
+                  world.activePlayerBuilding!.id,
+                  world.activeBuildingSpace!.id,
+                )
+            : undefined
+        }
         onCycleVoiceRange={cycleVoiceRange}
         onOpenPrivateMessaging={() => {
           setSocialSubView('messaging');
@@ -1131,12 +1379,31 @@ export default function App() {
         isSitting={Boolean(sitTarget)}
         chatOpen={chatOpen}
         decorateMode={decorateMode}
+        hasVisibleMeters={hasVisibleMeters}
+        joystickDisabled={
+          openHotbarPopupSlot !== null ||
+          menuOpen ||
+          Boolean(emoteMenuPos) ||
+          Boolean(contextualInteraction) ||
+          showRoomInfo ||
+          showWardrobe ||
+          showSettingsModal ||
+          Boolean(inspectedPeer) ||
+          showDepartureModal ||
+          showCreateBuildingWizard ||
+          Boolean(managingBuildingId) ||
+          buildingEditorOpen ||
+          world.incomingGiftOffers.length > 0
+        }
         onMobileMoveChange={setMobileMoveVec}
         onCycleCameraView={cycleCameraView}
         onCycleIsoZoomPreset={cycleIsoZoomPreset}
         onToggleFollowCamera={() => setFollowCamera((f) => !f)}
         onEnterIsoPortalNow={(portal) => {
-          if (!portal.isElevator) {
+          if (portal.isDepartureGateway) {
+            setDepartureInitialTab('public');
+            setShowDepartureModal(true);
+          } else if (!portal.isElevator) {
             setWalkTargetPortal({ portal, nonce: Date.now() });
           } else {
             handleEnterIsoPortal(portal);
@@ -1265,6 +1532,11 @@ export default function App() {
             setMenuOpen(false);
             setShowRoomInfo(true);
           }}
+          onOpenLocations={() => {
+            setMenuOpen(false);
+            setDepartureInitialTab('public');
+            setShowDepartureModal(true);
+          }}
           onToggleBuildMode={() => {
             setMenuOpen(false);
             setDecorateMode((d) => !d);
@@ -1272,6 +1544,82 @@ export default function App() {
           onClose={() => setMenuOpen(false)}
         />
       )}
+
+      {/* Main Front Doors Departure Menu (Public / Private / My Locations / Create) */}
+      <DeparturePortalModal
+        open={showDepartureModal}
+        initialTab={departureInitialTab}
+        sessionId={world.sessionId}
+        buildings={world.playerBuildings}
+        getBuildingOccupancy={world.getBuildingOccupancy}
+        onClose={() => setShowDepartureModal(false)}
+        onVisitBuilding={handleVisitPlayerBuilding}
+        onEditBuilding={handleEditPlayerBuilding}
+        onManageBuilding={(bldgId) => setManagingBuildingId(bldgId)}
+        onPublishBuildingLive={world.publishBuildingLive}
+        onTakeBuildingOffline={(bldgId) => world.takeBuildingOfflineForEditing(bldgId, 'OFFLINE')}
+        onRequestPrivateAccess={world.requestPrivateBuildingAccess}
+        onOpenCreateWizard={() => setShowCreateBuildingWizard(true)}
+      />
+
+      {/* 5-Step Create a Building Wizard (Section 36 & Section 37) */}
+      <CreateBuildingWizard
+        open={showCreateBuildingWizard}
+        onClose={() => setShowCreateBuildingWizard(false)}
+        onCreate={(params) => {
+          const created = world.createBuilding(params);
+          if (created.spaces[0]) {
+            enterIsoRoom(created.spaces[0].id, 0, 0);
+            setBuildingEditorOpen(true);
+          }
+        }}
+      />
+
+      {/* Building Management, Permissions & Room Voice/Text Moderation Modal */}
+      <BuildingManagementModal
+        open={Boolean(managingBuildingId && world.playerBuildings[managingBuildingId])}
+        sessionId={world.sessionId}
+        building={managingBuildingId ? world.playerBuildings[managingBuildingId] || null : null}
+        roomFurniture={world.roomFurniture}
+        allOtherPeers={world.allOtherPeers}
+        searchablePlayers={world.searchablePlayers}
+        getRoomOccupancy={world.getRoomOccupancy}
+        getBuildingOccupancy={world.getBuildingOccupancy}
+        onClose={() => setManagingBuildingId(null)}
+        onPublishLive={world.publishBuildingLive}
+        onTakeOffline={world.takeBuildingOfflineForEditing}
+        onSetVisibility={world.setBuildingVisibility}
+        onUpdateMeta={world.updateBuildingMeta}
+        onRestoreVersion={world.restoreBuildingVersion}
+        onUpdateSpaceCapacity={world.updateSpaceCapacity}
+        onRemoveConnectedSpace={(bldgId, spaceId) => {
+          const b = world.playerBuildings[bldgId];
+          if (spaceId === isoRoomId && b?.spaces[0]) {
+            enterIsoRoom(b.spaces[0].id, 0, 0);
+          }
+          world.removeConnectedSpaceFromBuilding(bldgId, spaceId);
+        }}
+        onJumpToSpace={(spaceId) => enterIsoRoom(spaceId, 0, 0)}
+        onUpdateSpaceComm={world.updateSpaceCommSettings}
+        onGrantTempSpeaking={world.grantTempSpeakingRight}
+        onRevokeTempSpeaking={world.revokeTempSpeakingRight}
+        onSendAnnouncement={world.sendRoomAnnouncement}
+        onInviteOrUpdateMember={world.inviteOrUpdateBuildingMember}
+        onRemoveMember={world.removeBuildingMember}
+        onToggleMemberPermission={world.toggleBuildingMemberPermission}
+        onToggleCommModerator={world.toggleBuildingCommModerator}
+        onRespondAccessRequest={world.respondBuildingAccessRequest}
+        onTransferOwnership={world.transferBuildingOwnership}
+        onDeleteBuilding={(bldgId) => {
+          if (world.activePlayerBuilding?.id === bldgId) {
+            setBuildingEditorOpen(false);
+            setDecorateMode(false);
+            enterIsoRoom('L1', 0, -32);
+          }
+          world.deletePlayerBuilding(bldgId);
+          setManagingBuildingId(null);
+        }}
+      />
 
       {/* In-Game Wardrobe Fashion-Doll Studio */}
       {showWardrobe && (

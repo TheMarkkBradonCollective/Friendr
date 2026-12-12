@@ -41,6 +41,7 @@ interface BuildModeBarProps {
   onStartMove: (instanceId: string | null) => void;
   onRotateSelected: (instanceId: string) => void;
   onRecolorSelected: (instanceId: string, hex: string) => void;
+  onResizeSelected?: (instanceId: string, scale: number) => void;
   onDuplicateSelected: (instanceId: string) => void;
   onRemoveSelected: (instanceId: string) => void;
   onApplyTemplate: (templateId: RoomTemplateId) => void;
@@ -69,6 +70,7 @@ export const BuildModeBar: React.FC<BuildModeBarProps> = ({
   onStartMove,
   onRotateSelected,
   onRecolorSelected,
+  onResizeSelected,
   onDuplicateSelected,
   onRemoveSelected,
   onApplyTemplate,
@@ -231,6 +233,24 @@ export const BuildModeBar: React.FC<BuildModeBarProps> = ({
                   })}
                 </div>
               </div>
+              {onResizeSelected && (
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="text-[11px] font-mono text-[#6242BA]">
+                    Scale ({Math.round((selectedItem.scale ?? 1) * 100)}%)
+                  </span>
+                  <input
+                    type="range"
+                    min={0.75}
+                    max={1.4}
+                    step={0.05}
+                    value={selectedItem.scale ?? 1}
+                    onChange={(e) =>
+                      onResizeSelected(selectedItem.instanceId, Number(e.target.value))
+                    }
+                    className="w-36 accent-[#9D7CF4] cursor-pointer"
+                  />
+                </div>
+              )}
             </>
           ) : null}
         </div>

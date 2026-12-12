@@ -224,6 +224,10 @@ export function buildPlacedFurnitureSet(
     });
     built.group.position.set(item.x, 0, item.z);
     built.group.rotation.y = (item.rotationDeg * Math.PI) / 180;
+    const itemScale = typeof item.scale === 'number' && Number.isFinite(item.scale) ? item.scale : 1;
+    if (Math.abs(itemScale - 1) > 0.001) {
+      built.group.scale.setScalar(itemScale);
+    }
     group.add(built.group);
     disposers.push(built.dispose);
 

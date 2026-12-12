@@ -10,6 +10,7 @@ import {
   WINGS,
   WING_DOOR_WIDTH,
 } from './promenadeSpec';
+import { BuildingWallSegment, PlayerBuildingRecord } from './friendrTypes';
 
 export type RoomShellKind =
   | 'concourse'
@@ -18,7 +19,8 @@ export type RoomShellKind =
   | 'shop'
   | 'loft'
   | 'elevator'
-  | 'roof';
+  | 'roof'
+  | 'player-building';
 
 export interface RoomPortal {
   id: string;
@@ -31,6 +33,7 @@ export interface RoomPortal {
   width: number;
   isDouble: boolean;
   isElevator?: boolean;
+  isDepartureGateway?: boolean;
   elevatorId?: string;
   spawnX: number; // spawn X inside targetRoomId
   spawnZ: number; // spawn Z inside targetRoomId
@@ -50,13 +53,59 @@ export interface RoomShellSpec {
   hasFountain?: boolean;
   isBigShop?: boolean;
   elevatorId?: string;
+  buildingId?: string;
+  spaceId?: string;
+  customFloorColor?: string;
+  customWallColor?: string;
+  customLightingMood?: 'daylight' | 'warm' | 'evening' | 'club';
+  customWalls?: BuildingWallSegment[];
   portals: RoomPortal[];
 }
 
 export function getRoomShell(
   roomId: string,
   elevatorFloorMap: Record<string, FloorId>,
+  playerBuildings?: Record<string, PlayerBuildingRecord>,
 ): RoomShellSpec {
+  // 0. Player-Owned Building Spaces (roomId = space.id, e.g. "BLDG-xxx-MAIN" or "BLDG-xxx-SP-2")
+  if (roomId.startsWith('BLDG-') && playerBuildings) {
+    for (const bldg of Object.values(playerBuildings)) {
+      const space = bldg.spaces.find((s) => s.id === roomId);
+      if (space) {
+        const portals: RoomPortal[] = space.doors.map((d) => ({
+          id: d.id,
+          label: d.label,
+          sublabel: d.sublabel,
+          targetRoomId: d.targetRoomId,
+          wall: d.wall,
+          x: d.wall === 'west' ? -space.width / 2 : d.wall === 'east' ? space.width / 2 : d.offset,
+          z: d.wall === 'north' ? -space.depth / 2 : d.wall === 'south' ? space.depth / 2 : d.offset,
+          width: d.isDouble ? DOUBLE_DOOR_WIDTH : SINGLE_DOOR_WIDTH,
+          isDouble: d.isDouble,
+          spawnX: d.spawnX,
+          spawnZ: d.spawnZ,
+        }));
+
+        return {
+          id: space.id,
+          title: space.isMainSpace ? bldg.name : `${bldg.name} · ${space.name}`,
+          subtitle: `${bldg.category} · ${bldg.ownerName} · ${space.width}m × ${space.depth}m`,
+          kind: 'player-building',
+          floorId: 'L1',
+          width: space.width,
+          depth: space.depth,
+          capacity: space.capacity,
+          buildingId: bldg.id,
+          spaceId: space.id,
+          customFloorColor: space.floorColor,
+          customWallColor: space.wallColor,
+          customLightingMood: space.lightingMood,
+          customWalls: space.walls,
+          portals,
+        };
+      }
+    }
+  }
   // 1. Elevator Car Rooms (E1..E10: 11 x 6, Cap 10)
   if (roomId.startsWith('ELEV-')) {
     const elevId = roomId.replace('ELEV-', '');
@@ -459,6 +508,22 @@ export function getRoomShell(
         isDouble: true,
         spawnX: -64,
         spawnZ: z,
+      });
+    }
+    if (floor.id === 'L1') {
+      portals.push({
+        id: 'L1-MAIN-FRONT-DOORS',
+        label: 'Main Front Doors',
+        sublabel: 'Departure · Public, Private & My Locations',
+        targetRoomId: 'DEPARTURE-MENU',
+        wall: 'north',
+        x: 0,
+        z: -floor.depth / 2,
+        width: MAIN_DOOR_WIDTH,
+        isDouble: true,
+        isDepartureGateway: true,
+        spawnX: 0,
+        spawnZ: -32,
       });
     }
     if (floor.id === 'L2') {

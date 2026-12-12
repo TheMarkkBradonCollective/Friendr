@@ -58,7 +58,7 @@ export interface BuiltRoomShell {
 type WallSide = 'north' | 'south' | 'west' | 'east';
 
 function isExteriorShellWall(spec: RoomShellSpec, wallSide: WallSide): boolean {
-  if (spec.kind === 'roof') return true;
+  if (spec.kind === 'roof' || spec.kind === 'player-building') return true;
   if (spec.kind === 'elevator') return false;
   if (spec.kind === 'shop' || spec.kind === 'loft') {
     return wallSide === 'north';
@@ -159,6 +159,12 @@ export function buildIsoRoomShell(
     floorMat = cloneScaledFloorMat(mats.shopFloor, w / 6, d / 6);
   } else if (spec.kind === 'wing' || (spec.kind === 'concourse' && spec.floorId.startsWith('L') && Number(spec.floorId.slice(1)) >= 3)) {
     floorMat = cloneScaledFloorMat(mats.wingFloor, w / 10, d / 10);
+  } else if (spec.kind === 'player-building') {
+    const customFloor = cloneScaledFloorMat(mats.wingFloor, Math.max(2, w / 6), Math.max(2, d / 6));
+    if (spec.customFloorColor) {
+      customFloor.color.set(spec.customFloorColor);
+    }
+    floorMat = customFloor;
   } else {
     floorMat = cloneScaledFloorMat(mats.floorSlab, w / 10, d / 10);
   }
@@ -1286,6 +1292,61 @@ export function buildIsoRoomShell(
           : pz;
     lineMesh.position.set(lx, 0.027, lz);
     group.add(lineMesh);
+  }
+
+  // ── 7b. Player-Building Custom Wall Tint & Interior Partition Walls/Columns ──
+  if (spec.kind === 'player-building' && spec.customWallColor) {
+    const customWallMat = mats.wallBody.clone();
+    customWallMat.color.set(spec.customWallColor);
+    localMats.push(customWallMat);
+    const applyTint = (wallGrp: THREE.Group) => {
+      wallGrp.traverse((child) => {
+        if (child instanceof THREE.Mesh && child.material === mats.wallBody) {
+          child.material = customWallMat;
+        }
+      });
+    };
+    applyTint(walls.north);
+    applyTint(walls.south);
+    applyTint(walls.west);
+    applyTint(walls.east);
+  }
+
+  if (spec.customWalls && spec.customWalls.length > 0) {
+    for (const seg of spec.customWalls) {
+      const segMat = mats.wallBody.clone();
+      segMat.color.set(seg.color || spec.customWallColor || '#F4F1EC');
+      localMats.push(segMat);
+      if (seg.kind === 'column') {
+        const colGeo = trackGeo(new THREE.BoxGeometry(0.68, fullH, 0.68));
+        const colMesh = new THREE.Mesh(colGeo, segMat);
+        colMesh.position.set(seg.x, fullH / 2, seg.z);
+        colMesh.castShadow = true;
+        colMesh.receiveShadow = true;
+        group.add(colMesh);
+
+        const capGeo = trackGeo(new THREE.BoxGeometry(0.76, 0.14, 0.76));
+        const capMesh = new THREE.Mesh(capGeo, mats.champagneMetal);
+        capMesh.position.set(seg.x, 0.07, seg.z);
+        group.add(capMesh);
+      } else {
+        const len = Math.max(1, Math.min(18, seg.length || 4));
+        const wallH = fullH;
+        const partGeo = trackGeo(new THREE.BoxGeometry(len, wallH, 0.32));
+        const partMesh = new THREE.Mesh(partGeo, segMat);
+        partMesh.position.set(seg.x, wallH / 2, seg.z);
+        partMesh.rotation.y = ((seg.rotationDeg || 0) * Math.PI) / 180;
+        partMesh.castShadow = true;
+        partMesh.receiveShadow = true;
+        group.add(partMesh);
+
+        const trimGeo = trackGeo(new THREE.BoxGeometry(len + 0.04, 0.14, 0.38));
+        const trimMesh = new THREE.Mesh(trimGeo, mats.wallCap);
+        trimMesh.position.set(seg.x, 0.07, seg.z);
+        trimMesh.rotation.y = ((seg.rotationDeg || 0) * Math.PI) / 180;
+        group.add(trimMesh);
+      }
+    }
   }
 
   // ── 8. Per-Wall & Per-Corner Smooth Fade Isolation ──

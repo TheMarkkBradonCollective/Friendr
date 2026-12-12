@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Award,
   Bell,
+  Building2,
   CheckCircle2,
   Coins,
   DoorClosed,
@@ -75,6 +76,7 @@ interface FriendrMenuDrawerProps {
   onOpenDashboard?: (sub?: 'overview' | 'notifications' | 'achievements' | 'wallet' | 'marketplace') => void;
   onOpenSettings?: () => void;
   onOpenRoomInfo?: () => void;
+  onOpenLocations?: () => void;
   onToggleBuildMode?: () => void;
   onClose: () => void;
 }
@@ -117,6 +119,7 @@ export const FriendrMenuDrawer: React.FC<FriendrMenuDrawerProps> = ({
   onOpenDashboard,
   onOpenSettings,
   onOpenRoomInfo,
+  onOpenLocations,
   onToggleBuildMode,
   onClose,
 }) => {
@@ -216,6 +219,16 @@ export const FriendrMenuDrawer: React.FC<FriendrMenuDrawerProps> = ({
             >
               <Info className="w-3.5 h-3.5 text-[#267AA8]" />
               <span>Room Info</span>
+            </button>
+          )}
+          {onOpenLocations && (
+            <button
+              type="button"
+              onClick={onOpenLocations}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium bg-[#FFF3F8] hover:bg-[#FFE6F0] border border-[#F28FB1]/45 text-[#181A1F] rounded-lg cursor-pointer"
+            >
+              <Building2 className="w-3.5 h-3.5 text-[#D94F84]" />
+              <span>Locations</span>
             </button>
           )}
           {onToggleBuildMode && canDecorateCurrentRoom && (
