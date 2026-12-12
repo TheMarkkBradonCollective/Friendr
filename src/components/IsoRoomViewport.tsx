@@ -830,6 +830,10 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           orthoControls.update();
         }
       } else if (view === 'third-person') {
+        avatarState.destX = null;
+        avatarState.destZ = null;
+        avatarState.pendingPortal = null;
+        destRing.visible = false;
         activeCam = perspCam;
         activeControls = perspControls;
         orthoControls.enabled = false;
@@ -1286,10 +1290,15 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         destRing.visible = false;
 
         const len = Math.hypot(keyF, keyR);
+        const mag = Math.min(1, len);
         const nf = keyF / len;
         const nr = keyR / len;
-        vx = (_forward.x * nf + _right.x * nr) * speed;
-        vz = (_forward.z * nf + _right.z * nr) * speed;
+        const moveSpeed =
+          p.cameraView === 'third-person'
+            ? (activeSpec.width <= 20 ? 7.2 : 12.5) * mag
+            : speed * mag;
+        vx = (_forward.x * nf + _right.x * nr) * moveSpeed;
+        vz = (_forward.z * nf + _right.z * nr) * moveSpeed;
       } else if (avatarState.transitingPortal) {
         const portal = avatarState.transitingPortal;
         const thru = getPortalThroughPoint(portal);
@@ -1798,6 +1807,8 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         requestRender();
       };
 
+      const isThirdPerson = p.cameraView === 'third-person';
+
       // 1b. Clicking own avatar: double-tap opens Emote Menu (only if visible and not behind a wall)
       const selfHitMeshes: THREE.Object3D[] = [];
       localAvatar.group.traverse((child) => {
@@ -1813,7 +1824,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         }
       }
 
-      // 2. Clicking placed furniture: single-tap walks over, double-tap interacts (Build Mode selects on single-tap)
+      // 2. Clicking placed furniture: single-tap walks over (ISO/TOP only), double-tap interacts (Build Mode selects on single-tap)
       if (placedFurnitureSet && placedFurnitureSet.interactiveMeshes.length > 0) {
         const visibleFurn = placedFurnitureSet.interactiveMeshes.filter(isTreeVisible);
         const furnHits = raycaster.intersectObjects(visibleFurn, false);
@@ -1840,7 +1851,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
                   furnitureCatalogId: item.catalogId,
                 });
               }
-            } else {
+            } else if (!isThirdPerson) {
               walkToPoint(item.x, item.z);
             }
             return;
@@ -1848,7 +1859,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         }
       }
 
-      // 3. Clicking another peer avatar: single-tap walks over, double-tap inspects
+      // 3. Clicking another peer avatar: single-tap walks over (ISO/TOP only), double-tap inspects
       const peerHitMeshes: THREE.Object3D[] = [];
       for (const entry of peerRigs.values()) {
         if (!entry.rig.group.visible || entry.departingPortal) continue;
@@ -1864,7 +1875,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
           if (entry) {
             if (checkDoubleTap('peer', peerId)) {
               p.onSelectPeer(entry.peer);
-            } else {
+            } else if (!isThirdPerson) {
               walkToPoint(entry.rig.group.position.x, entry.rig.group.position.z);
             }
             return;
@@ -1873,7 +1884,7 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
       }
 
       // 4. Clicking a visible doorway or elevator (must be in view, facing camera, and unobstructed)
-      //    Single-tap walks up to the door/elevator; Double-tap enters/exits/calls!
+      //    Single-tap walks up (ISO/TOP only); Double-tap enters/exits/calls!
       const isPortalFacingCamera = (portal: RoomPortal): boolean => {
         const cp = activeCam.position;
         if (portal.wall === 'north') return cp.z > -activeSpec.depth / 2 + 0.05;
@@ -1895,9 +1906,11 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         const isDouble = checkDoubleTap('portal', portal.id);
 
         if (!isDouble) {
-          // Single tap: walk right up in front of the door/elevator without triggering it
-          const standPt = getPortalPoint(portal, portal.isElevator ? 1.45 : 1.35);
-          walkToPoint(standPt.x, standPt.z);
+          // Single tap: walk right up in front of the door/elevator in ISO/TOP (joystick moves in 3RD)
+          if (!isThirdPerson) {
+            const standPt = getPortalPoint(portal, portal.isElevator ? 1.45 : 1.35);
+            walkToPoint(standPt.x, standPt.z);
+          }
           return;
         }
 
@@ -1910,8 +1923,10 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
             // Outside: calls lift (or reopens closed doors if already on this floor).
             // Inside elevator with auto-closed doors: reopens doors so player can exit.
             p.onCallElevator(portal.elevatorId, activeSpec.floorId);
-            const waitPt = getPortalPoint(portal, 1.45);
-            walkToPoint(waitPt.x, waitPt.z);
+            if (!isThirdPerson) {
+              const waitPt = getPortalPoint(portal, 1.45);
+              walkToPoint(waitPt.x, waitPt.z);
+            }
           }
         } else {
           // Regular door: permission-gated inside walkToPortal before door swings open
@@ -1920,17 +1935,19 @@ export const IsoRoomViewport: React.FC<IsoRoomViewportProps> = ({
         return;
       }
 
-      // 5. Clicking the room floor to walk there (only unobstructed visible floor)
-      const floorHits = raycaster.intersectObject(currentShell.floorMesh, false);
-      if (floorHits.length > 0 && floorHits[0].distance <= wallBlockDist + 0.05) {
-        lastTap = null;
-        const pt = floorHits[0].point;
-        walkToPoint(pt.x, pt.z);
-        return;
+      // 5. Clicking the room floor to walk there (ISO & TOP only — Third-Person uses joystick/WASD)
+      if (!isThirdPerson) {
+        const floorHits = raycaster.intersectObject(currentShell.floorMesh, false);
+        if (floorHits.length > 0 && floorHits[0].distance <= wallBlockDist + 0.05) {
+          lastTap = null;
+          const pt = floorHits[0].point;
+          walkToPoint(pt.x, pt.z);
+          return;
+        }
       }
 
       // 6. Tap hit an occluding visible wall without reaching a valid visible target -> brief muted feedback
-      if (wallOccludeHits.length > 0) {
+      if (!isThirdPerson && wallOccludeHits.length > 0) {
         lastTap = null;
         triggerBlockedRipple();
       }

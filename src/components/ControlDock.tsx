@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BellRing, Camera, Compass, DoorOpen, Loader2, User, ZoomIn } from 'lucide-react';
 import {
   CameraViewMode,
@@ -18,6 +18,9 @@ interface ControlDockProps {
   elevatorTransit: Record<string, ElevatorTransitState>;
   isElevatorRoom: boolean;
   isSitting: boolean;
+  chatOpen?: boolean;
+  decorateMode?: boolean;
+  onMobileMoveChange?: (vec: { x: number; z: number }) => void;
   onCycleCameraView: () => void;
   onCycleIsoZoomPreset: () => void;
   onToggleFollowCamera: () => void;
@@ -37,6 +40,117 @@ const ZOOM_LABELS: Record<IsoZoomPreset, string> = {
   fit: 'Fit',
 };
 
+const JOYSTICK_MAX_RADIUS = 34;
+
+const ThirdPersonJoystick: React.FC<{
+  aboveElevatorUi: boolean;
+  onMoveChange: (vec: { x: number; z: number }) => void;
+}> = ({ aboveElevatorUi, onMoveChange }) => {
+  const padRef = useRef<HTMLDivElement | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const [knob, setKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+
+  const resetStick = useCallback(() => {
+    activePointerIdRef.current = null;
+    setDragging(false);
+    setKnob({ x: 0, y: 0 });
+    onMoveChange({ x: 0, z: 0 });
+  }, [onMoveChange]);
+
+  useEffect(() => {
+    return () => {
+      onMoveChange({ x: 0, z: 0 });
+    };
+  }, [onMoveChange]);
+
+  const updateFromClientPos = useCallback(
+    (clientX: number, clientY: number) => {
+      const el = padRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const rawDx = clientX - cx;
+      const rawDy = clientY - cy;
+      const dist = Math.hypot(rawDx, rawDy);
+      const clampedDist = Math.min(dist, JOYSTICK_MAX_RADIUS);
+      const scale = dist > 0.001 ? clampedDist / dist : 0;
+      const dx = rawDx * scale;
+      const dy = rawDy * scale;
+
+      setKnob({ x: dx, y: dy });
+
+      const nx = dx / JOYSTICK_MAX_RADIUS;
+      const nz = -dy / JOYSTICK_MAX_RADIUS;
+      if (Math.hypot(nx, nz) < 0.08) {
+        onMoveChange({ x: 0, z: 0 });
+      } else {
+        onMoveChange({ x: nx, z: nz });
+      }
+    },
+    [onMoveChange],
+  );
+
+  return (
+    <div
+      ref={padRef}
+      role="application"
+      aria-label="Movement Joystick"
+      onPointerDown={(e) => {
+        if (activePointerIdRef.current !== null) return;
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        activePointerIdRef.current = e.pointerId;
+        setDragging(true);
+        updateFromClientPos(e.clientX, e.clientY);
+      }}
+      onPointerMove={(e) => {
+        if (activePointerIdRef.current !== e.pointerId) return;
+        e.stopPropagation();
+        updateFromClientPos(e.clientX, e.clientY);
+      }}
+      onPointerUp={(e) => {
+        if (activePointerIdRef.current !== e.pointerId) return;
+        e.stopPropagation();
+        resetStick();
+      }}
+      onPointerCancel={(e) => {
+        if (activePointerIdRef.current !== e.pointerId) return;
+        e.stopPropagation();
+        resetStick();
+      }}
+      onLostPointerCapture={() => {
+        if (activePointerIdRef.current !== null) {
+          resetStick();
+        }
+      }}
+      className={`fixed left-4 z-20 w-28 h-28 rounded-full bg-[#FFFFFF]/[0.72] backdrop-blur-md border-2 border-[#181A1F]/16 shadow-lg flex items-center justify-center touch-none select-none transition-[bottom] duration-200 ${
+        aboveElevatorUi ? 'bottom-[234px]' : 'bottom-[136px]'
+      }`}
+    >
+      {/* Subtle architectural directional dots */}
+      <span className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-[#181A1F]/18" />
+      <span className="pointer-events-none absolute bottom-2.5 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-[#181A1F]/18" />
+      <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-[#181A1F]/18" />
+      <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-[#181A1F]/18" />
+
+      {/* Inner circular guide ring */}
+      <span className="pointer-events-none absolute w-14 h-14 rounded-full border border-[#181A1F]/10" />
+
+      {/* Movable thumbstick knob */}
+      <div
+        style={{ transform: `translate3d(${knob.x}px, ${knob.y}px, 0)` }}
+        className={`pointer-events-none w-11 h-11 rounded-full bg-[#FFFFFF] border-2 shadow-md transition-colors ${
+          dragging
+            ? 'border-[#181A1F] ring-4 ring-[#F28FB1]/35'
+            : 'border-[#181A1F]/24'
+        }`}
+      />
+    </div>
+  );
+};
+
 export const ControlDock: React.FC<ControlDockProps> = ({
   cameraView,
   isoZoomPreset,
@@ -47,6 +161,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   elevatorTransit,
   isElevatorRoom,
   isSitting,
+  chatOpen = false,
+  decorateMode = false,
+  onMobileMoveChange,
   onCycleCameraView,
   onCycleIsoZoomPreset,
   onToggleFollowCamera,
@@ -62,11 +179,22 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     elevId && elevFloor === currentFloorId && !elevIsMoving && Boolean(elevTr?.doorsOpen),
   );
 
+  const showThirdPersonJoystick =
+    cameraView === 'third-person' && !decorateMode && !chatOpen && Boolean(onMobileMoveChange);
+
   return (
     <>
+      {/* Third-Person Analog Movement Joystick (left side, automatically shifts above Elevator UI) */}
+      {showThirdPersonJoystick && onMobileMoveChange && (
+        <ThirdPersonJoystick
+          aboveElevatorUi={isElevatorRoom}
+          onMoveChange={onMobileMoveChange}
+        />
+      )}
+
       {/* Desktop PC Contextual Interaction Prompt (E) — hidden on mobile so mobile is pure tap-to-interact */}
       {((nearbyIsoPortal && !isElevatorRoom) || isSitting) && (
-        <div className="hidden md:flex fixed bottom-4 left-1/2 -translate-x-1/2 z-20 items-center gap-2 pointer-events-auto">
+        <div className="hidden md:flex fixed bottom-[132px] left-1/2 -translate-x-1/2 z-20 items-center gap-2 pointer-events-auto">
           {nearbyIsoPortal && !isElevatorRoom && (
             <button
               type="button"
@@ -128,7 +256,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
       )}
 
       {/* Bottom-Right Minimal Camera Controls (Z: Zoom, F: Follow, V: Camera View) */}
-      <div className="fixed right-3 bottom-3 z-20 flex items-center gap-1 p-1 bg-[#FFFFFF]/[0.96] border border-[#181A1F]/12 rounded-xl shadow-md">
+      <div className="fixed right-3 bottom-[78px] z-20 flex items-center gap-1 p-1 bg-[#FFFFFF]/[0.96] border border-[#181A1F]/12 rounded-xl shadow-md">
         <button
           type="button"
           onClick={onCycleIsoZoomPreset}

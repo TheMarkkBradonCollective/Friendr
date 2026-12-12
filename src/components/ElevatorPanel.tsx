@@ -26,7 +26,7 @@ export const ElevatorPanel: React.FC<ElevatorPanelProps> = ({
   const doorsOpen = !isMoving && Boolean(transit?.doorsOpen);
 
   return (
-    <div className="fixed bottom-16 left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-[min(560px,calc(100vw-24px))] z-20 flex flex-col gap-2 pointer-events-none">
+    <div className="fixed bottom-[132px] left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-[min(560px,calc(100vw-24px))] z-20 flex flex-col gap-2 pointer-events-none">
       {/* Top Split Row: Lift Status (left) + Step Out Action (right) */}
       <div className="flex items-center justify-between gap-2">
         <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 bg-[#FFFFFF]/[0.96] border border-[#181A1F]/12 rounded-xl shadow-md">

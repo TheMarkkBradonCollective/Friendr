@@ -28,7 +28,7 @@ import {
   WalletTransaction,
   computeAgeTier,
 } from '../data/friendrTypes';
-import { FURNITURE_BY_ID } from '../data/furnitureCatalog';
+import { FURNITURE_BY_ID, GUEST_STARTER_INVENTORY } from '../data/furnitureCatalog';
 import { ELEVATORS, FLOOR_ORDER, FloorId, LOFT_ROOMS } from '../data/promenadeSpec';
 import { getRoomShell } from '../data/roomShells';
 
@@ -186,7 +186,7 @@ function createInitialClientProfile(
     savedLoftLayout: [],
     savedRoomTemplate: null,
     savedOutfits: [],
-    ownedFurnitureIds: [],
+    ownedFurnitureIds: isGuest ? [...GUEST_STARTER_INVENTORY] : [],
     friends: [],
     friendRequests: [],
     blockedIds: [],
@@ -1075,6 +1075,38 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
               [evData.peerId]: { ...existing, doorTransit: evData },
             };
           });
+        } else if (msg.type === 'item_gift' && msg.payload) {
+          const gift = msg.payload as {
+            id: string;
+            fromId: string;
+            fromName: string;
+            toId: string;
+            catalogId: string;
+            timestamp: number;
+          };
+          if (gift.toId === sessionId) {
+            const item = FURNITURE_BY_ID[gift.catalogId];
+            if (item) {
+              setProfile((prev) => ({
+                ...prev,
+                ownedFurnitureIds: [...prev.ownedFurnitureIds, gift.catalogId],
+                notifications: (
+                  [
+                    {
+                      id: `notif_gift_${gift.id}`,
+                      category: 'economy',
+                      title: `Gift from ${gift.fromName}`,
+                      body: `${gift.fromName} gave you ${item.name}.`,
+                      read: false,
+                      timestamp: gift.timestamp,
+                    },
+                    ...prev.notifications,
+                  ] as AppNotification[]
+                ).slice(0, 60),
+              }));
+              pushToast('Gift Received', `${gift.fromName} gave you ${item.name}!`, 'pink');
+            }
+          }
         } else if (msg.type === 'world_sync' && msg.payload) {
           setSharedWorld(msg.payload as SharedWorldSnapshot);
         }
@@ -1753,6 +1785,113 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
       return true;
     },
     [profile.progression.tongbao, profile.progression.yuanzi, pushToast],
+  );
+
+  const giveFurnitureItem = useCallback(
+    (catalogId: string, recipient: PeerAvatarState): boolean => {
+      const item = FURNITURE_BY_ID[catalogId];
+      if (!item) return false;
+      if (!profile.ownedFurnitureIds.includes(catalogId)) {
+        pushToast('Not in Inventory', `You do not have ${item.name} to give.`, 'red');
+        return false;
+      }
+
+      const now = Date.now();
+      setProfile((prev) => {
+        const idx = prev.ownedFurnitureIds.indexOf(catalogId);
+        if (idx < 0) return prev;
+        const nextOwned = [...prev.ownedFurnitureIds];
+        nextOwned.splice(idx, 1);
+        return {
+          ...prev,
+          ownedFurnitureIds: nextOwned,
+          progression: {
+            ...prev.progression,
+            aura: prev.progression.aura + 5,
+          },
+          activityLogs: (
+            [
+              {
+                id: `act_give_${now}`,
+                metric: 'aura',
+                delta: 5,
+                reason: `Gave ${item.name} to ${recipient.loadout.displayName}`,
+                timestamp: now,
+              },
+              ...prev.activityLogs,
+            ] as ActivityLogEntry[]
+          ).slice(0, 80),
+        };
+      });
+
+      channelRef.current?.postMessage({
+        type: 'item_gift',
+        payload: {
+          id: `gift_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          fromId: sessionId,
+          fromName: profile.loadout.displayName,
+          toId: recipient.id,
+          catalogId,
+          timestamp: now,
+        },
+      });
+
+      pushToast(
+        'Item Given',
+        `Gave ${item.name} to ${recipient.loadout.displayName}.`,
+        'pink',
+      );
+      return true;
+    },
+    [profile.loadout.displayName, profile.ownedFurnitureIds, pushToast, sessionId],
+  );
+
+  const useConsumableItem = useCallback(
+    (catalogId: string): boolean => {
+      const item = FURNITURE_BY_ID[catalogId];
+      if (!item || !item.consumable) return false;
+      if (!profile.ownedFurnitureIds.includes(catalogId)) {
+        pushToast('Not in Inventory', `You do not have ${item.name} left.`, 'red');
+        return false;
+      }
+
+      const now = Date.now();
+      const verb = item.consumeVerb || 'Used';
+      setProfile((prev) => {
+        const idx = prev.ownedFurnitureIds.indexOf(catalogId);
+        if (idx < 0) return prev;
+        const nextOwned = [...prev.ownedFurnitureIds];
+        nextOwned.splice(idx, 1);
+        return {
+          ...prev,
+          ownedFurnitureIds: nextOwned,
+          progression: {
+            ...prev.progression,
+            pulse: prev.progression.pulse + 5,
+          },
+          activityLogs: (
+            [
+              {
+                id: `act_use_${now}`,
+                metric: 'pulse',
+                delta: 5,
+                reason: `${verb} ${item.name}`,
+                timestamp: now,
+              },
+              ...prev.activityLogs,
+            ] as ActivityLogEntry[]
+          ).slice(0, 80),
+        };
+      });
+
+      pushToast(
+        item.name,
+        `${verb} ${item.name} (+5 Pulse).`,
+        'blue',
+      );
+      return true;
+    },
+    [profile.ownedFurnitureIds, pushToast],
   );
 
   const pushHistorySnapshot = useCallback((snapshot: PlacedFurnitureItem[]) => {
@@ -2448,6 +2587,8 @@ export function useFriendrWorld(currentRoomId: string, isWorldActive = true) {
     setRoomAccessMode,
     canPlaceFurnitureInRoom,
     buyFurnitureItem,
+    giveFurnitureItem,
+    useConsumableItem,
     placeFurnitureInRoom,
     moveFurnitureInRoom,
     rotatePlacedFurniture,

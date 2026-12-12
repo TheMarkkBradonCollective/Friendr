@@ -125,7 +125,11 @@ export interface FurnitureCatalogItem {
   materialStyle: FurnitureMaterialStyle;
   description: string;
   tags: string[];
+  consumable?: boolean;
+  consumeVerb?: string;
 }
+
+export const GUEST_STARTER_INVENTORY: string[] = ['glass-of-water', 'club-sandwich'];
 
 interface PaletteSpec {
   key: string;
@@ -293,8 +297,54 @@ interface AssetBlueprint {
   paletteIndices: number[];
 }
 
-// Preserve all 8 original catalog IDs so saved lofts & inventories stay 100% compatible
+// Preserve all original catalog IDs + starter handheld consumables
 const ORIGINAL_ITEMS: FurnitureCatalogItem[] = [
+  {
+    id: 'glass-of-water',
+    name: 'Glass of Water',
+    category: 'Kitchen',
+    subCategory: 'Refreshments',
+    collection: 'Promenade Cafe',
+    archetype: 'pastry-case',
+    variant: 0,
+    width: 0.25,
+    depth: 0.25,
+    height: 0.3,
+    yuanziPrice: 15,
+    tongbaoPrice: 0,
+    primaryHex: '#E0F4FF',
+    secondaryHex: '#FFFFFF',
+    accentHex: '#7ED0F5',
+    metalHex: '#CBD5E1',
+    materialStyle: 'glass',
+    description: 'Chilled spring water in a clean architectural tumbler.',
+    tags: ['water', 'drink', 'refreshment', 'consumable'],
+    consumable: true,
+    consumeVerb: 'Drank',
+  },
+  {
+    id: 'club-sandwich',
+    name: 'Sandwich',
+    category: 'Kitchen',
+    subCategory: 'Refreshments',
+    collection: 'Promenade Cafe',
+    archetype: 'pastry-case',
+    variant: 1,
+    width: 0.35,
+    depth: 0.3,
+    height: 0.2,
+    yuanziPrice: 25,
+    tongbaoPrice: 0,
+    primaryHex: '#E8C48E',
+    secondaryHex: '#84B86E',
+    accentHex: '#E8A85A',
+    metalHex: '#D8C7B2',
+    materialStyle: 'ceramic',
+    description: 'Freshly toasted promenade cafe sandwich with crisp greens.',
+    tags: ['sandwich', 'food', 'snack', 'consumable'],
+    consumable: true,
+    consumeVerb: 'Ate',
+  },
   {
     id: 'boucle-sofa',
     name: 'Bouclé Lounge Sofa',

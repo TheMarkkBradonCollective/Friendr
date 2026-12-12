@@ -54,7 +54,7 @@ export const ContextualInteractionMenu: React.FC<ContextualInteractionMenuProps>
       : undefined;
   const clampTop =
     typeof window !== 'undefined' && interaction.screenY
-      ? Math.min(Math.max(72, interaction.screenY - 120), Math.max(72, window.innerHeight - 240))
+      ? Math.min(Math.max(72, interaction.screenY - 120), Math.max(72, window.innerHeight - 300))
       : undefined;
 
   return (
@@ -65,7 +65,7 @@ export const ContextualInteractionMenu: React.FC<ContextualInteractionMenuProps>
           : undefined
       }
       className={`fixed z-30 w-60 bg-[#FFFFFF]/[0.98] border border-[#181A1F]/14 rounded-xl shadow-xl p-3 space-y-2 ${
-        clampLeft === undefined ? 'left-1/2 -translate-x-1/2 bottom-36' : ''
+        clampLeft === undefined ? 'left-1/2 -translate-x-1/2 bottom-[144px]' : ''
       }`}
     >
       <div className="flex items-start justify-between gap-2 border-b border-[#181A1F]/8 pb-2">

@@ -86,7 +86,7 @@ export const ChatHud: React.FC<ChatHudProps> = ({
   );
 
   return (
-    <div className="fixed left-3 bottom-3 z-20 flex flex-col items-start gap-2 pointer-events-none max-w-[calc(100vw-24px)]">
+    <div className="fixed left-3 bottom-[78px] z-20 flex flex-col items-start gap-2 pointer-events-none max-w-[calc(100vw-24px)]">
       {/* Active Speakers Indicator (only shown when peers are speaking) */}
       {activeSpeakers.length > 0 && (
         <div className="pointer-events-auto px-2.5 py-1 rounded-lg bg-[#FFFFFF]/[0.96] border border-[#9D7CF4]/45 text-[11px] text-[#6242BA] font-medium shadow-sm">

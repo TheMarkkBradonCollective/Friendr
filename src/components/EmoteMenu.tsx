@@ -51,7 +51,7 @@ export const EmoteMenu: React.FC<EmoteMenuProps> = ({
       : undefined;
   const clampTop =
     typeof window !== 'undefined' && screenY !== undefined
-      ? Math.min(Math.max(72, screenY - 140), Math.max(72, window.innerHeight - 270))
+      ? Math.min(Math.max(72, screenY - 140), Math.max(72, window.innerHeight - 330))
       : undefined;
 
   return (
@@ -62,7 +62,7 @@ export const EmoteMenu: React.FC<EmoteMenuProps> = ({
           : undefined
       }
       className={`fixed z-30 w-60 bg-[#FFFFFF]/[0.98] border border-[#181A1F]/14 rounded-xl shadow-xl p-3 space-y-2.5 ${
-        clampLeft === undefined ? 'left-1/2 -translate-x-1/2 bottom-28' : ''
+        clampLeft === undefined ? 'left-1/2 -translate-x-1/2 bottom-[136px]' : ''
       }`}
     >
       <div className="flex items-center justify-between gap-2 border-b border-[#181A1F]/8 pb-2">

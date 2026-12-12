@@ -24,6 +24,7 @@ import { ElevatorPanel } from './components/ElevatorPanel';
 import { EmoteMenu } from './components/EmoteMenu';
 import { FriendrMenuDrawer, MenuTab } from './components/FriendrMenuDrawer';
 import { GameLoadingScreen } from './components/GameLoadingScreen';
+import { InventoryHotbar, buildHotbarSlots } from './components/InventoryHotbar';
 import { IsoRoomViewport } from './components/IsoRoomViewport';
 import { PlayerInspectCard } from './components/PlayerInspectCard';
 import { RoomInfoModal } from './components/RoomInfoModal';
@@ -86,6 +87,8 @@ export default function App() {
   const [movingInstanceId, setMovingInstanceId] = useState<string | null>(null);
   const [placingRotationDeg, setPlacingRotationDeg] = useState<number>(0);
   const [selectedFurnitureId, setSelectedFurnitureId] = useState<string | null>(null);
+  const [selectedHotbarSlot, setSelectedHotbarSlot] = useState<number | null>(null);
+  const [openHotbarPopupSlot, setOpenHotbarPopupSlot] = useState<number | null>(null);
   const [sitTarget, setSitTarget] = useState<{
     x: number;
     z: number;
@@ -184,6 +187,7 @@ export default function App() {
       setPlacingCatalogId(null);
       setMovingInstanceId(null);
       setSelectedFurnitureId(null);
+      setOpenHotbarPopupSlot(null);
       setContextualInteraction(null);
       setEmoteMenuPos(null);
       setActiveEmote(null);
@@ -278,6 +282,110 @@ export default function App() {
     );
   }, []);
 
+  const hotbarSlots = useMemo(
+    () => buildHotbarSlots(world.ownedFurnitureIds),
+    [world.ownedFurnitureIds],
+  );
+
+  const findNearestPeerInRoom = useCallback((): PeerAvatarState | null => {
+    const blocked = new Set(world.blockedIds);
+    const lp = localPosRef.current;
+    let best: PeerAvatarState | null = null;
+    let bestD2 = Infinity;
+    for (const peer of world.peersInCurrentRoom) {
+      if (blocked.has(peer.id)) continue;
+      const d2 = (peer.x - lp.x) ** 2 + (peer.z - lp.z) ** 2;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = peer;
+      }
+    }
+    return best;
+  }, [world.blockedIds, world.peersInCurrentRoom]);
+
+  const nearestPeerForPopup =
+    openHotbarPopupSlot !== null ? findNearestPeerInRoom() : null;
+
+  const handleTapHotbarSlot = useCallback(
+    (slotIndex: number, catalogId: string | null) => {
+      if (!catalogId) {
+        setOpenHotbarPopupSlot(null);
+        setPlacingCatalogId(null);
+        setMovingInstanceId(null);
+        setSelectedHotbarSlot((prev) => (prev === slotIndex ? null : slotIndex));
+        return;
+      }
+
+      setSelectedHotbarSlot(slotIndex);
+      setOpenHotbarPopupSlot((prev) => (prev === slotIndex ? null : slotIndex));
+    },
+    [],
+  );
+
+  const handleUseHotbarItem = useCallback(
+    (slotIndex: number, catalogId: string) => {
+      const item = FURNITURE_BY_ID[catalogId];
+      setOpenHotbarPopupSlot(null);
+      if (item?.consumable) {
+        world.useConsumableItem(catalogId);
+        setPlacingCatalogId(null);
+        setMovingInstanceId(null);
+        setSelectedHotbarSlot(null);
+        return;
+      }
+      if (canDecorateCurrentRoom) {
+        setMovingInstanceId(null);
+        if (placingCatalogId === catalogId) {
+          setPlacingCatalogId(null);
+          setSelectedHotbarSlot(null);
+        } else {
+          setPlacingCatalogId(catalogId);
+          setSelectedHotbarSlot(slotIndex);
+          if (item) {
+            world.pushToast(
+              `Placing ${item.name}`,
+              'Tap anywhere on the floor to place it.',
+              'blue',
+            );
+          }
+        }
+      } else {
+        setPlacingCatalogId(null);
+        setMovingInstanceId(null);
+        setSelectedHotbarSlot(slotIndex);
+        if (item) {
+          world.pushToast(
+            `Using ${item.name}`,
+            'Equipped in hand · Visit your loft to place it.',
+            'blue',
+          );
+        }
+      }
+    },
+    [canDecorateCurrentRoom, placingCatalogId, world],
+  );
+
+  const handleGiveHotbarItem = useCallback(
+    (_slotIndex: number, catalogId: string) => {
+      setOpenHotbarPopupSlot(null);
+      const nearest = findNearestPeerInRoom();
+      if (!nearest) {
+        world.pushToast(
+          'No Player Nearby',
+          'Walk near another player in this room to give them an item.',
+          'blue',
+        );
+        return;
+      }
+      const ok = world.giveFurnitureItem(catalogId, nearest);
+      if (ok && placingCatalogId === catalogId) {
+        setPlacingCatalogId(null);
+        setSelectedHotbarSlot(null);
+      }
+    },
+    [findNearestPeerInRoom, placingCatalogId, world],
+  );
+
   // Desktop Controls: T (PTT), C (Chat), R (Voice Range / Rotate furniture), Z (Zoom), F (Follow), V (View), M (Menu), E (Enter)
   useEffect(() => {
     if (appScreen !== 'game') return;
@@ -309,6 +417,10 @@ export default function App() {
         setFollowCamera((f) => !f);
       } else if (key === 'v') {
         cycleCameraView();
+      } else if (key >= '1' && key <= '6') {
+        const slotIdx = Number(key) - 1;
+        const slot = hotbarSlots[slotIdx];
+        handleTapHotbarSlot(slotIdx, slot ? slot.catalogId : null);
       } else if (key === 'm') {
         setMenuOpen((o) => !o);
       } else if (key === 'e') {
@@ -357,10 +469,14 @@ export default function App() {
           }
         }
       } else if (e.key === 'Escape') {
-        if (emoteMenuPos) setEmoteMenuPos(null);
+        if (openHotbarPopupSlot !== null) setOpenHotbarPopupSlot(null);
+        else if (emoteMenuPos) setEmoteMenuPos(null);
         else if (contextualInteraction) setContextualInteraction(null);
         else if (movingInstanceId) setMovingInstanceId(null);
-        else if (placingCatalogId) setPlacingCatalogId(null);
+        else if (placingCatalogId) {
+          setPlacingCatalogId(null);
+          setSelectedHotbarSlot(null);
+        }
         else if (showSettingsModal) setShowSettingsModal(false);
         else if (showRoomInfo) setShowRoomInfo(false);
         else if (showWardrobe) setShowWardrobe(false);
@@ -390,12 +506,15 @@ export default function App() {
     cycleVoiceRange,
     emoteMenuPos,
     handleEnterIsoPortal,
+    handleTapHotbarSlot,
+    hotbarSlots,
     inspectedPeer,
     isTalking,
     isoRoomId,
     menuOpen,
     movingInstanceId,
     nearbyIsoPortal,
+    openHotbarPopupSlot,
     placedInCurrentRoom,
     placingCatalogId,
     selectedFurnitureId,
@@ -674,7 +793,10 @@ export default function App() {
               z,
               placingRotationDeg,
             );
-            if (ok) setPlacingCatalogId(null);
+            if (ok) {
+              setPlacingCatalogId(null);
+              setSelectedHotbarSlot(null);
+            }
           }}
           onMoveFurnitureAt={(instanceId, x, z) => {
             world.moveFurnitureInRoom(isoRoomId, instanceId, x, z);
@@ -1007,6 +1129,9 @@ export default function App() {
         elevatorTransit={world.elevatorTransit}
         isElevatorRoom={Boolean(currentElevatorSpec)}
         isSitting={Boolean(sitTarget)}
+        chatOpen={chatOpen}
+        decorateMode={decorateMode}
+        onMobileMoveChange={setMobileMoveVec}
         onCycleCameraView={cycleCameraView}
         onCycleIsoZoomPreset={cycleIsoZoomPreset}
         onToggleFollowCamera={() => setFollowCamera((f) => !f)}
@@ -1018,6 +1143,20 @@ export default function App() {
           }
         }}
         onStandUp={() => setSitTarget(null)}
+      />
+
+      {/* Bottom 6-Slot Inventory Hotbar with Use / Give Popup */}
+      <InventoryHotbar
+        ownedFurnitureIds={world.ownedFurnitureIds}
+        selectedSlotIndex={selectedHotbarSlot}
+        openPopupSlotIndex={openHotbarPopupSlot}
+        placingCatalogId={placingCatalogId}
+        canDecorate={canDecorateCurrentRoom}
+        nearestPeerName={nearestPeerForPopup?.loadout.displayName || null}
+        onTapSlot={handleTapHotbarSlot}
+        onUseItem={handleUseHotbarItem}
+        onGiveItem={handleGiveHotbarItem}
+        onClosePopup={() => setOpenHotbarPopupSlot(null)}
       />
 
       {/* VIEW 24: Peer Inspect Card */}
